@@ -1,0 +1,401 @@
+from __future__ import annotations
+
+import sqlite3
+from dataclasses import dataclass
+from typing import Any
+
+from wecom_sync.db import Database
+from wecom_sync.utils import json_dumps, now_iso
+
+
+@dataclass(slots=True)
+class FieldBindingRow:
+    table_side: str
+    table_key: str
+    title: str
+    field_id: str
+    field_type: str
+    sync_to_b: bool
+    sync_to_a: bool
+    is_media: bool
+
+
+class Repository:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    def create_managed_a_table(
+        self,
+        *,
+        company_name: str,
+        normalized_company_name: str,
+        docid: str,
+        sheet_id: str,
+        url: str,
+        status: str,
+    ) -> sqlite3.Row:
+        created_at = now_iso()
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO managed_a_tables (
+                    company_name, normalized_company_name, docid, sheet_id, url,
+                    status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    company_name,
+                    normalized_company_name,
+                    docid,
+                    sheet_id,
+                    url,
+                    status,
+                    created_at,
+                ),
+            )
+            connection.commit()
+        return self.get_a_table_by_normalized_name(normalized_company_name)
+
+    def get_a_table_by_normalized_name(self, normalized_company_name: str) -> sqlite3.Row | None:
+        with self.db.connect() as connection:
+            return connection.execute(
+                "SELECT * FROM managed_a_tables WHERE normalized_company_name = ?",
+                (normalized_company_name,),
+            ).fetchone()
+
+    def get_a_table_by_id(self, table_id: int) -> sqlite3.Row | None:
+        with self.db.connect() as connection:
+            return connection.execute(
+                "SELECT * FROM managed_a_tables WHERE id = ?",
+                (table_id,),
+            ).fetchone()
+
+    def list_a_tables(self) -> list[sqlite3.Row]:
+        with self.db.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM managed_a_tables ORDER BY created_at DESC, id DESC"
+            ).fetchall()
+        return list(rows)
+
+    def update_a_table_status(self, table_id: int, status: str) -> sqlite3.Row:
+        activated_at = now_iso() if status == "ACTIVE" else None
+        paused_at = now_iso() if status == "PAUSED" else None
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                UPDATE managed_a_tables
+                SET status = ?,
+                    activated_at = COALESCE(?, activated_at),
+                    paused_at = COALESCE(?, paused_at)
+                WHERE id = ?
+                """,
+                (status, activated_at, paused_at, table_id),
+            )
+            connection.commit()
+        row = self.get_a_table_by_id(table_id)
+        if row is None:
+            raise KeyError(f"A table {table_id} not found")
+        return row
+
+    def replace_field_bindings(
+        self,
+        *,
+        table_side: str,
+        table_key: str,
+        bindings: list[FieldBindingRow],
+    ) -> None:
+        timestamp = now_iso()
+        with self.db.connect() as connection:
+            connection.execute(
+                "DELETE FROM table_field_bindings WHERE table_side = ? AND table_key = ?",
+                (table_side, table_key),
+            )
+            for binding in bindings:
+                connection.execute(
+                    """
+                    INSERT INTO table_field_bindings (
+                        table_side, table_key, title, field_id, field_type,
+                        sync_to_b, sync_to_a, is_media, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        binding.table_side,
+                        binding.table_key,
+                        binding.title,
+                        binding.field_id,
+                        binding.field_type,
+                        int(binding.sync_to_b),
+                        int(binding.sync_to_a),
+                        int(binding.is_media),
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+            connection.commit()
+
+    def get_field_bindings(self, *, table_side: str, table_key: str) -> list[FieldBindingRow]:
+        with self.db.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT table_side, table_key, title, field_id, field_type,
+                       sync_to_b, sync_to_a, is_media
+                FROM table_field_bindings
+                WHERE table_side = ? AND table_key = ?
+                ORDER BY id ASC
+                """,
+                (table_side, table_key),
+            ).fetchall()
+        return [
+            FieldBindingRow(
+                table_side=row["table_side"],
+                table_key=row["table_key"],
+                title=row["title"],
+                field_id=row["field_id"],
+                field_type=row["field_type"],
+                sync_to_b=bool(row["sync_to_b"]),
+                sync_to_a=bool(row["sync_to_a"]),
+                is_media=bool(row["is_media"]),
+            )
+            for row in rows
+        ]
+
+    def upsert_sync_mapping(
+        self,
+        *,
+        a_table_id: int,
+        a_record_key: str,
+        b_record_key: str,
+        sync_row_uuid: str,
+        last_a_hash: str | None,
+        last_b_hash: str | None,
+        last_decision_source: str | None,
+    ) -> None:
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO sync_mapping (
+                    a_table_id, a_record_key, b_record_key, sync_row_uuid,
+                    last_a_hash, last_b_hash, last_decision_source, last_sync_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(a_table_id, a_record_key) DO UPDATE SET
+                    b_record_key = excluded.b_record_key,
+                    sync_row_uuid = excluded.sync_row_uuid,
+                    last_a_hash = excluded.last_a_hash,
+                    last_b_hash = excluded.last_b_hash,
+                    last_decision_source = excluded.last_decision_source,
+                    last_sync_at = excluded.last_sync_at
+                """,
+                (
+                    a_table_id,
+                    a_record_key,
+                    b_record_key,
+                    sync_row_uuid,
+                    last_a_hash,
+                    last_b_hash,
+                    last_decision_source,
+                    now_iso(),
+                ),
+            )
+            connection.commit()
+
+    def get_sync_mapping_by_a_key(self, *, a_table_id: int, a_record_key: str) -> sqlite3.Row | None:
+        with self.db.connect() as connection:
+            return connection.execute(
+                """
+                SELECT * FROM sync_mapping
+                WHERE a_table_id = ? AND a_record_key = ?
+                """,
+                (a_table_id, a_record_key),
+            ).fetchone()
+
+    def get_sync_mapping_by_b_key(self, *, a_table_id: int, b_record_key: str) -> sqlite3.Row | None:
+        with self.db.connect() as connection:
+            return connection.execute(
+                """
+                SELECT * FROM sync_mapping
+                WHERE a_table_id = ? AND b_record_key = ?
+                """,
+                (a_table_id, b_record_key),
+            ).fetchone()
+
+    def list_sync_mappings(self, *, a_table_id: int) -> list[sqlite3.Row]:
+        with self.db.connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM sync_mapping WHERE a_table_id = ?",
+                (a_table_id,),
+            ).fetchall()
+        return list(rows)
+
+    def has_idempotency_key(self, unique_key: str) -> bool:
+        with self.db.connect() as connection:
+            row = connection.execute(
+                "SELECT unique_key FROM idempotency_events WHERE unique_key = ?",
+                (unique_key,),
+            ).fetchone()
+        return row is not None
+
+    def save_idempotency_event(
+        self,
+        *,
+        unique_key: str,
+        direction: str,
+        record_key: str,
+        payload_hash: str,
+    ) -> None:
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO idempotency_events (
+                    unique_key, direction, record_key, payload_hash, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (unique_key, direction, record_key, payload_hash, now_iso()),
+            )
+            connection.commit()
+
+    def enqueue_media_job(
+        self,
+        *,
+        direction: str,
+        table_id: int,
+        target_record_key: str,
+        target_field_title: str,
+        payload: dict[str, Any],
+        status: str,
+    ) -> None:
+        timestamp = now_iso()
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO media_retry_jobs (
+                    direction, table_id, target_record_key, target_field_title,
+                    payload_json, status, retry_count, next_retry_at, last_error,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?)
+                """,
+                (
+                    direction,
+                    table_id,
+                    target_record_key,
+                    target_field_title,
+                    json_dumps(payload),
+                    status,
+                    timestamp,
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            connection.commit()
+
+    def list_pending_media_jobs(self) -> list[sqlite3.Row]:
+        with self.db.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM media_retry_jobs
+                WHERE status = 'PENDING'
+                ORDER BY id ASC
+                """
+            ).fetchall()
+        return list(rows)
+
+    def update_media_job(
+        self,
+        job_id: int,
+        *,
+        status: str,
+        retry_count: int,
+        next_retry_at: str,
+        last_error: str | None,
+    ) -> None:
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                UPDATE media_retry_jobs
+                SET status = ?, retry_count = ?, next_retry_at = ?, last_error = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (status, retry_count, next_retry_at, last_error, now_iso(), job_id),
+            )
+            connection.commit()
+
+    def enqueue_manual_review(
+        self,
+        *,
+        reason: str,
+        table_id: int | None,
+        payload: dict[str, Any],
+    ) -> None:
+        timestamp = now_iso()
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO manual_review_queue (
+                    reason, table_id, payload_json, status, created_at, updated_at
+                ) VALUES (?, ?, ?, 'OPEN', ?, ?)
+                """,
+                (reason, table_id, json_dumps(payload), timestamp, timestamp),
+            )
+            connection.commit()
+
+    def list_open_manual_reviews(self) -> list[sqlite3.Row]:
+        with self.db.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM manual_review_queue
+                WHERE status = 'OPEN'
+                ORDER BY id DESC
+                """
+            ).fetchall()
+        return list(rows)
+
+    def add_audit_log(
+        self,
+        *,
+        direction: str,
+        table_id: int | None,
+        source_record_key: str | None,
+        target_record_key: str | None,
+        action: str,
+        details: dict[str, Any],
+    ) -> None:
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO sync_audit_log (
+                    direction, table_id, source_record_key, target_record_key,
+                    action, details_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    direction,
+                    table_id,
+                    source_record_key,
+                    target_record_key,
+                    action,
+                    json_dumps(details),
+                    now_iso(),
+                ),
+            )
+            connection.commit()
+
+    def set_state(self, state_key: str, state_value: str) -> None:
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO sync_state (state_key, state_value, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(state_key) DO UPDATE SET
+                    state_value = excluded.state_value,
+                    updated_at = excluded.updated_at
+                """,
+                (state_key, state_value, now_iso()),
+            )
+            connection.commit()
+
+    def get_state(self, state_key: str) -> str | None:
+        with self.db.connect() as connection:
+            row = connection.execute(
+                "SELECT state_value FROM sync_state WHERE state_key = ?",
+                (state_key,),
+            ).fetchone()
+        return None if row is None else str(row["state_value"])
