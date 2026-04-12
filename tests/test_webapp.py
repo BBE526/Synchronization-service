@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 import threading
 import unittest
+from urllib import error
 from urllib import request
 
-from wecom_sync.services import CreateATableResult, CreateBTableResult
+from wecom_sync.services import BTableConflictError, CreateATableResult, CreateBTableResult
 from wecom_sync.webapp import create_server
 
 
@@ -21,7 +22,7 @@ class _FakeManagementService:
             created=True,
         )
 
-    def create_b_table(self, title: str) -> CreateBTableResult:
+    def create_b_table(self, title: str, *, replace_existing: bool = False) -> CreateBTableResult:
         return CreateBTableResult(
             title=title,
             docid="doc_b",
@@ -30,7 +31,7 @@ class _FakeManagementService:
         )
 
     def list_a_tables(self) -> list[dict[str, object]]:
-        return []
+        return [{"id": 1, "company_name": "Alpha", "status": "ACTIVE", "docid": "doc_a", "sheet_id": "sheet_a", "url": "https://example.test/a"}]
 
     def enable_sync(self, table_id: int) -> dict[str, object]:
         return {"id": table_id, "status": "ACTIVE"}
@@ -38,15 +39,93 @@ class _FakeManagementService:
     def pause_sync(self, table_id: int) -> dict[str, object]:
         return {"id": table_id, "status": "PAUSED"}
 
+    def delete_a_table(self, table_id: int) -> dict[str, object]:
+        return {"id": table_id, "company_name": "Alpha", "deleted": True, "docid": "doc_a", "sheet_id": "sheet_a"}
+
+    def get_dashboard_summary(self) -> dict[str, object]:
+        return {
+            "a_table_count": 1,
+            "today_requirement_count": 2,
+            "today_bug_count": 3,
+            "today_other_count": 4,
+            "open_feedback_count": 5,
+            "active_a_table_count": 1,
+            "paused_a_table_count": 0,
+            "pending_a_table_count": 0,
+            "b_table_available": True,
+        }
+
+    def get_b_table_info(self) -> dict[str, object]:
+        return {
+            "title": "Master B",
+            "docid": "doc_b",
+            "sheet_id": "sheet_b",
+            "url": "https://example.test/b",
+            "configured": True,
+            "available": True,
+            "source": "config",
+        }
+
+
+class _FakeConflictManagementService(_FakeManagementService):
+    def create_b_table(self, title: str, *, replace_existing: bool = False) -> CreateBTableResult:
+        if not replace_existing:
+            raise BTableConflictError(
+                {
+                    "title": "Master B",
+                    "docid": "doc_b",
+                    "sheet_id": "sheet_b",
+                    "url": "https://example.test/b",
+                    "configured": True,
+                    "available": True,
+                    "source": "config",
+                }
+            )
+        return CreateBTableResult(
+            title=title or "新的总表B",
+            docid="doc_b_new",
+            sheet_id="sheet_b_new",
+            url="https://example.test/b-new",
+        )
+
 
 class _FakeSyncService:
-    def run_cycle(self) -> dict[str, int]:
-        return {"synced_tables": 0, "skipped_tables": 0, "media_jobs": 0}
+    def run_cycle(self) -> dict[str, object]:
+        return {"synced_tables": 0, "skipped_tables": 0, "media_jobs": {"processed": 0, "failed": 0}}
 
 
 class _FakeRepo:
+    def __init__(self) -> None:
+        self.items = [
+            {
+                "id": 9,
+                "reason": "sync_error",
+                "table_id": 1,
+                "payload_json": "{\"error\":\"boom\"}",
+                "status": "OPEN",
+                "created_at": "2026-04-11T10:00:00+08:00",
+                "updated_at": "2026-04-11T10:00:00+08:00",
+            }
+        ]
+
     def list_open_manual_reviews(self) -> list[dict[str, object]]:
-        return []
+        return list(self.items)
+
+    def list_open_manual_reviews_page(self, *, page: int, limit: int) -> tuple[list[dict[str, object]], int]:
+        return list(self.items[:limit]), len(self.items)
+
+    def ignore_manual_review(self, review_id: int) -> dict[str, object] | None:
+        for item in self.items:
+            if int(item["id"]) == review_id:
+                item["status"] = "IGNORED"
+                return dict(item)
+        return None
+
+    def delete_manual_reviews(self, review_ids: list[int]) -> int:
+        safe_ids = {int(review_id) for review_id in review_ids}
+        before = len(self.items)
+        self.items = [item for item in self.items if int(item["id"]) not in safe_ids]
+        return before - len(self.items)
 
 
 class WebAppTests(unittest.TestCase):
@@ -67,6 +146,10 @@ class WebAppTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=5)
 
+    def _get_json(self, path: str) -> dict[str, object]:
+        with request.urlopen(f"{self.base_url}{path}", timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))
+
     def _post_json(self, path: str, payload: dict[str, object]) -> dict[str, object]:
         req = request.Request(
             f"{self.base_url}{path}",
@@ -77,14 +160,80 @@ class WebAppTests(unittest.TestCase):
         with request.urlopen(req, timeout=10) as response:
             return json.loads(response.read().decode("utf-8"))
 
-    def test_create_endpoints_serialize_slots_dataclasses(self) -> None:
-        a_result = self._post_json("/admin/a-tables/create", {"company_name": "示例公司"})
-        b_result = self._post_json("/admin/b-table/create", {"title": "总表B"})
+    def _post_error(self, path: str, payload: dict[str, object]) -> tuple[int, dict[str, object]]:
+        req = request.Request(
+            f"{self.base_url}{path}",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with request.urlopen(req, timeout=10) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
 
-        self.assertEqual(a_result["company_name"], "示例公司")
+    def test_create_endpoints_serialize_slots_dataclasses(self) -> None:
+        a_result = self._post_json("/admin/a-tables/create", {"company_name": "\u793a\u4f8b\u516c\u53f8"})
+        b_result = self._post_json("/admin/b-table/create", {"title": "\u603b\u8868B"})
+
+        self.assertEqual(a_result["company_name"], "\u793a\u4f8b\u516c\u53f8")
         self.assertEqual(a_result["docid"], "doc_a")
         self.assertTrue(a_result["created"])
-        self.assertEqual(b_result["title"], "总表B")
+        self.assertEqual(b_result["title"], "\u603b\u8868B")
         self.assertEqual(b_result["docid"], "doc_b")
         self.assertEqual(b_result["sheet_id"], "sheet_b")
 
+    def test_dashboard_and_b_table_info_endpoints(self) -> None:
+        dashboard = self._get_json("/admin/dashboard")
+        b_info = self._get_json("/admin/b-table/info")
+
+        self.assertEqual(dashboard["a_table_count"], 1)
+        self.assertEqual(dashboard["today_bug_count"], 3)
+        self.assertEqual(b_info["docid"], "doc_b")
+        self.assertTrue(b_info["available"])
+
+    def test_manual_review_page_and_ignore_endpoint(self) -> None:
+        page = self._get_json("/admin/manual-reviews?page=1&limit=100")
+        ignored = self._post_json("/admin/manual-reviews/9/ignore", {})
+
+        self.assertEqual(page["total"], 1)
+        self.assertEqual(page["items"][0]["id"], 9)
+        self.assertEqual(ignored["status"], "IGNORED")
+
+    def test_b_table_conflict_returns_confirmable_payload(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        self.server = create_server(
+            host="127.0.0.1",
+            port=0,
+            management_service=_FakeConflictManagementService(),  # type: ignore[arg-type]
+            sync_service=_FakeSyncService(),  # type: ignore[arg-type]
+            repo=_FakeRepo(),  # type: ignore[arg-type]
+        )
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+        status, payload = self._post_error("/admin/b-table/create", {"title": "新的总表B"})
+        replaced = self._post_json("/admin/b-table/create", {"title": "新的总表B", "replace_existing": True})
+
+        self.assertEqual(status, 409)
+        self.assertEqual(payload["conflict"]["docid"], "doc_b")
+        self.assertEqual(replaced["docid"], "doc_b_new")
+
+    def test_manual_review_bulk_delete_endpoint(self) -> None:
+        deleted = self._post_json("/admin/manual-reviews/bulk-delete", {"ids": [9]})
+        page = self._get_json("/admin/manual-reviews?page=1&limit=100")
+
+        self.assertEqual(deleted["deleted_count"], 1)
+        self.assertEqual(deleted["ids"], [9])
+        self.assertEqual(page["total"], 0)
+        self.assertEqual(page["items"], [])
+
+    def test_delete_a_table_endpoint(self) -> None:
+        deleted = self._post_json("/admin/a-tables/1/delete", {})
+
+        self.assertEqual(deleted["id"], 1)
+        self.assertTrue(deleted["deleted"])

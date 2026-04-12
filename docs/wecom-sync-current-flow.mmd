@@ -1,0 +1,43 @@
+%%{init: {
+  "theme": "base",
+  "themeVariables": {
+    "fontFamily": "Segoe UI, PingFang SC, Microsoft YaHei, sans-serif",
+    "primaryColor": "#f8fafc",
+    "primaryTextColor": "#0f172a",
+    "primaryBorderColor": "#2563eb",
+    "lineColor": "#64748b",
+    "secondaryColor": "#eff6ff",
+    "tertiaryColor": "#ffffff",
+    "clusterBkg": "#ffffff",
+    "clusterBorder": "#dbe4ee"
+  }
+}}%%
+flowchart LR
+    classDef amber fill:#fff7ed,stroke:#ea580c,color:#7c2d12,stroke-width:1.2px;
+    classDef blue fill:#eff6ff,stroke:#3b82f6,color:#0f172a,stroke-width:1.2px;
+    classDef green fill:#ecfdf5,stroke:#16a34a,color:#14532d,stroke-width:1.2px;
+    classDef red fill:#fef2f2,stroke:#dc2626,color:#7f1d1d,stroke-width:1.2px;
+    classDef cyan fill:#ecfeff,stroke:#0891b2,color:#164e63,stroke-width:1.2px;
+    classDef note fill:#ffffff,stroke:#cbd5e1,color:#334155,stroke-width:1px;
+
+    subgraph main["主流程：只保留关键箭头"]
+        start["1. 启动服务<br/>加载配置，初始化数据库，构建服务"]:::amber
+        manage["2. 后台纳管<br/>建 A / B 表，启用同步，建立字段绑定"]:::blue
+        cycle["3. 后台轮询<br/>worker 定时触发，筛 ACTIVE A 表"]:::blue
+        sync["4. 双向同步<br/>A -> B 汇总，B -> A 只回写关键字段"]:::green
+        fallback["5. 失败兜底<br/>媒体补偿 + 人工处理队列"]:::red
+
+        start --> manage --> cycle --> sync --> fallback
+    end
+
+    subgraph rules["关键规则：不再用箭头，改成口径说明"]
+        rule1["A 表创建后默认 CREATED_DISABLED<br/>只有 ACTIVE 才进入轮询"]:::note
+        rule2["B -> A 不是全量回写<br/>只回写状态、主题、回复、截图、ONES"]:::note
+        rule3["这不是单纯搬数据<br/>而是带状态管理、冲突控制、人工兜底的同步服务"]:::note
+    end
+
+    subgraph objects["涉及对象：单独列出，避免交叉连线"]
+        a["多个客户 A 表<br/>采集反馈"]:::cyan
+        b["总表 B<br/>统一汇总"]:::cyan
+        db["SQLite 本地状态仓<br/>映射 / 重试 / 队列 / 审计"]:::cyan
+    end

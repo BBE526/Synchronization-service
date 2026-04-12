@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1800" height="1120" viewBox="0 0 1800 1120" role="img" aria-labelledby="title desc">
+  <title id="title">WeCom A/B 智能表同步服务当前流程图</title>
+  <desc id="desc">简化后的汇报型流程图，按阅读顺序展示启动、纳管、轮询、双向同步和异常兜底，减少箭头数量以提升可读性。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+    </marker>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#94a3b8" flood-opacity="0.16"/>
+    </filter>
+    <style>
+      .bg { fill: #f8fafc; }
+      .panel { fill: #ffffff; stroke: #dbe4ee; stroke-width: 1.4; filter: url(#shadow); }
+      .soft { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1.2; }
+      .title { font: 700 34px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 16px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #475569; }
+      .section { font: 700 21px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #0f172a; }
+      .step-num { font: 700 14px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #1e3a8a; }
+      .label { font: 700 16px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #0f172a; }
+      .body { font: 400 14px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #334155; }
+      .small { font: 400 13px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #64748b; }
+      .pill { font: 600 13px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; fill: #1e293b; }
+      .amber { fill: #fff7ed; stroke: #ea580c; stroke-width: 1.5; }
+      .blue { fill: #eff6ff; stroke: #3b82f6; stroke-width: 1.5; }
+      .green { fill: #ecfdf5; stroke: #16a34a; stroke-width: 1.5; }
+      .red { fill: #fef2f2; stroke: #dc2626; stroke-width: 1.5; }
+      .cyan { fill: #ecfeff; stroke: #0891b2; stroke-width: 1.5; }
+      .line { stroke: #64748b; stroke-width: 2.6; fill: none; marker-end: url(#arrow); }
+      .line-dashed { stroke: #dc2626; stroke-width: 2.4; stroke-dasharray: 8 8; fill: none; marker-end: url(#arrow); }
+      .divider { stroke: #e2e8f0; stroke-width: 1; }
+    </style>
+  </defs>
+
+  <rect class="bg" x="0" y="0" width="1800" height="1120"/>
+
+  <text class="title" x="64" y="64">WeCom A/B 智能表同步服务：当前流程汇报图</text>
+  <text class="subtitle" x="64" y="94">这版按“从左到右顺着讲”的方式重排，只保留主流程箭头。其余关系改成说明卡片，减少来回追线的负担。</text>
+
+  <rect class="soft" x="64" y="122" rx="22" ry="22" width="290" height="42"/>
+  <text class="pill" x="86" y="149">只有 ACTIVE 的 A 表会进入轮询同步</text>
+
+  <rect class="soft" x="370" y="122" rx="22" ry="22" width="278" height="42"/>
+  <text class="pill" x="392" y="149">A 表采集反馈，B 表统一汇总</text>
+
+  <rect class="soft" x="664" y="122" rx="22" ry="22" width="342" height="42"/>
+  <text class="pill" x="686" y="149">B -&gt; A 只回写关键字段，不做全量反写</text>
+
+  <rect class="soft" x="1022" y="122" rx="22" ry="22" width="286" height="42"/>
+  <text class="pill" x="1044" y="149">异常进入队列，不会静默丢失</text>
+
+  <rect class="panel" x="48" y="200" rx="28" ry="28" width="1704" height="360"/>
+  <text class="section" x="76" y="240">主流程</text>
+  <text class="small" x="76" y="264">汇报时建议按 1 → 2 → 3 → 4 → 5 的顺序讲，听众不用追着箭头跑。</text>
+
+  <rect class="amber" x="78" y="302" rx="24" ry="24" width="276" height="180"/>
+  <circle cx="110" cy="334" r="16" fill="#ffedd5"/>
+  <text class="step-num" x="104" y="339">1</text>
+  <text class="label" x="136" y="338">启动服务</text>
+  <text class="body" x="100" y="372">CLI 启动 `python -m wecom_sync`</text>
+  <text class="body" x="100" y="396">加载 .env / AppConfig</text>
+  <text class="body" x="100" y="420">初始化 SQLite / Repository</text>
+  <text class="body" x="100" y="444">构建 ManagementService / SyncService</text>
+
+  <rect class="blue" x="396" y="302" rx="24" ry="24" width="276" height="180"/>
+  <circle cx="428" cy="334" r="16" fill="#dbeafe"/>
+  <text class="step-num" x="422" y="339">2</text>
+  <text class="label" x="454" y="338">后台纳管</text>
+  <text class="body" x="418" y="372">创建 A 表 / B 表</text>
+  <text class="body" x="418" y="396">建立标准字段与技术字段</text>
+  <text class="body" x="418" y="420">启用同步时建立 field bindings</text>
+  <text class="body" x="418" y="444">只有 ACTIVE 的 A 表会继续往下走</text>
+
+  <rect class="blue" x="714" y="302" rx="24" ry="24" width="276" height="180"/>
+  <circle cx="746" cy="334" r="16" fill="#dbeafe"/>
+  <text class="step-num" x="740" y="339">3</text>
+  <text class="label" x="772" y="338">后台轮询</text>
+  <text class="body" x="736" y="372">SyncWorker 默认每 30 秒触发一次</text>
+  <text class="body" x="736" y="396">也可以在后台点击“手动同步”</text>
+  <text class="body" x="736" y="420">run_cycle 先筛 ACTIVE A 表</text>
+  <text class="body" x="736" y="444">再读取 A 表记录与 B 表记录</text>
+
+  <rect class="green" x="1032" y="280" rx="24" ry="24" width="360" height="224"/>
+  <circle cx="1064" cy="312" r="16" fill="#dcfce7"/>
+  <text class="step-num" x="1058" y="317">4</text>
+  <text class="label" x="1090" y="316">双向同步</text>
+  <line class="divider" x1="1212" y1="338" x2="1212" y2="472"/>
+  <text class="label" x="1060" y="354">A -&gt; B</text>
+  <text class="body" x="1060" y="382">补默认状态</text>
+  <text class="body" x="1060" y="404">校验枚举</text>
+  <text class="body" x="1060" y="426">补企业名称</text>
+  <text class="body" x="1060" y="448">创建 / 更新 B 记录</text>
+  <text class="body" x="1060" y="470">维护 sync_mapping</text>
+  <text class="label" x="1238" y="354">B -&gt; A</text>
+  <text class="body" x="1238" y="382">只回写关键字段</text>
+  <text class="body" x="1238" y="404">状态 / 主题 / 回复</text>
+  <text class="body" x="1238" y="426">回复截图 / ONES</text>
+  <text class="body" x="1238" y="448">比较更新时间</text>
+  <text class="body" x="1238" y="470">避免旧数据覆盖新数据</text>
+
+  <rect class="red" x="1434" y="302" rx="24" ry="24" width="276" height="180"/>
+  <circle cx="1466" cy="334" r="16" fill="#fee2e2"/>
+  <text class="step-num" x="1460" y="339">5</text>
+  <text class="label" x="1492" y="338">失败兜底</text>
+  <text class="body" x="1456" y="372">媒体字段失败进入 media_retry_jobs</text>
+  <text class="body" x="1456" y="396">后台最多重试 5 次</text>
+  <text class="body" x="1456" y="420">映射缺失 / 枚举异常 / 同步错误</text>
+  <text class="body" x="1456" y="444">统一进入 manual_review_queue</text>
+
+  <path class="line" d="M 354 392 L 396 392"/>
+  <path class="line" d="M 672 392 L 714 392"/>
+  <path class="line" d="M 990 392 L 1032 392"/>
+  <path class="line" d="M 1392 392 L 1434 392"/>
+  <path class="line-dashed" d="M 1212 504 L 1212 534 L 1572 534 L 1572 482"/>
+
+  <rect class="panel" x="48" y="600" rx="28" ry="28" width="842" height="456"/>
+  <text class="section" x="76" y="640">关键规则</text>
+  <text class="small" x="76" y="664">这里不再用箭头，改成“汇报口径 + 规则清单”，让听众更快抓住重点。</text>
+
+  <rect class="soft" x="78" y="700" rx="22" ry="22" width="376" height="144"/>
+  <text class="label" x="102" y="730">为什么要先“纳管”再“同步”</text>
+  <text class="body" x="102" y="758">A 表创建后默认是 `CREATED_DISABLED`。</text>
+  <text class="body" x="102" y="782">只有显式启用同步，系统才会读取 A/B 字段，</text>
+  <text class="body" x="102" y="806">建立绑定关系，并把它纳入后台轮询。</text>
+
+  <rect class="soft" x="482" y="700" rx="22" ry="22" width="376" height="144"/>
+  <text class="label" x="506" y="730">为什么 B -&gt; A 不是全量回写</text>
+  <text class="body" x="506" y="758">这套系统把 B 表当作“统一汇总和推进面”。</text>
+  <text class="body" x="506" y="782">因此只把状态、主题、回复、截图、ONES</text>
+  <text class="body" x="506" y="806">这些确实需要回流的信息写回 A 表。</text>
+
+  <rect class="soft" x="78" y="874" rx="22" ry="22" width="780" height="142"/>
+  <text class="label" x="102" y="904">一句话讲法</text>
+  <text class="body" x="102" y="932">管理后台负责“建表、启停、纳管”，后台 worker 负责“持续轮询、双向同步、失败补偿”。</text>
+  <text class="body" x="102" y="956">所以这不是一个单纯搬数据的脚本，而是一套带状态管理、冲突控制和人工兜底的同步服务。</text>
+  <text class="body" x="102" y="980">如果给上级汇报，可以先讲主流程，再补这三条规则，通常就足够让非技术同事听懂。</text>
+
+  <rect class="panel" x="926" y="600" rx="28" ry="28" width="826" height="456"/>
+  <text class="section" x="954" y="640">涉及对象</text>
+  <text class="small" x="954" y="664">把对象单独收纳成卡片，不再用多条交叉箭头表现关系，避免画面打架。</text>
+
+  <rect class="cyan" x="956" y="706" rx="22" ry="22" width="230" height="160"/>
+  <text class="label" x="980" y="738">多个客户 A 表</text>
+  <text class="body" x="980" y="766">每个客户独立一张表</text>
+  <text class="body" x="980" y="790">采集反馈、附件、优先级、状态</text>
+  <text class="body" x="980" y="814">被启用后进入轮询同步</text>
+
+  <rect class="cyan" x="1224" y="706" rx="22" ry="22" width="230" height="160"/>
+  <text class="label" x="1248" y="738">总表 B</text>
+  <text class="body" x="1248" y="766">统一汇总多个 A 表内容</text>
+  <text class="body" x="1248" y="790">承接状态推进和集中查看</text>
+  <text class="body" x="1248" y="814">也保留 _sync 技术字段</text>
+
+  <rect class="cyan" x="1492" y="706" rx="22" ry="22" width="230" height="160"/>
+  <text class="label" x="1516" y="738">SQLite 本地状态仓</text>
+  <text class="body" x="1516" y="766">managed_a_tables</text>
+  <text class="body" x="1516" y="790">field_bindings / sync_mapping</text>
+  <text class="body" x="1516" y="814">retry_jobs / review_queue / audit_log</text>
+
+  <rect class="soft" x="956" y="900" rx="22" ry="22" width="766" height="116"/>
+  <text class="label" x="980" y="930">怎么口头解释这些对象</text>
+  <text class="body" x="980" y="958">A 表是“采集面”，B 表是“汇总面”，SQLite 是“控制面”。</text>
+  <text class="body" x="980" y="982">同步服务一边搬运数据，一边维护映射、重试和人工兜底所需的状态。</text>
+</svg>

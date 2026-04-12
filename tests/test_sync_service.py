@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import unittest
 from copy import deepcopy
@@ -8,7 +9,22 @@ from typing import Any
 from uuid import uuid4
 
 from wecom_sync.config import AppConfig
-from wecom_sync.constants import A_TABLE_FIELD_SPECS
+from wecom_sync.constants import (
+    A_CREATE_FIELD_SPECS,
+    ATTACHMENT_TITLE,
+    B_CREATE_FIELD_SPECS,
+    B_TECH_FIELD_SPECS,
+    COMPANY_TITLE,
+    CREATOR_TITLE,
+    DESCRIPTION_TITLE,
+    FEEDBACK_DATE_TITLE,
+    JLC_REPLY_TITLE,
+    ONES_TITLE,
+    PRIORITY_TITLE,
+    REPLY_SCREENSHOT_TITLE,
+    STATUS_TITLE,
+    TOPIC_TITLE,
+)
 from wecom_sync.db import Database
 from wecom_sync.repository import Repository
 from wecom_sync.services import ManagementService, SyncService
@@ -74,6 +90,7 @@ class FakeSyncClient:
         for record in self.records.get((docid, sheet_id), []):
             if str(record.get("record_id")) == target_id:
                 record.setdefault("values", {}).update(records[0]["values"])
+                record["updated_time"] = record.get("updated_time", 0) or 9999
         return {"records": [{"record_id": target_id}]}
 
     def upload_attachment(self, *, file_path: str) -> dict[str, str]:
@@ -109,9 +126,16 @@ class SyncServiceTests(unittest.TestCase):
 
         a_fields = []
         b_fields = []
-        for index, spec in enumerate(A_TABLE_FIELD_SPECS, start=1):
-            a_fields.append({"field_id": f"a_{index}", "title": spec.title, "field_type": spec.field_type})
-            b_fields.append({"field_id": f"b_{index}", "title": spec.title, "field_type": spec.field_type})
+        self.a_field_ids: dict[str, str] = {}
+        self.b_field_ids: dict[str, str] = {}
+        for index, spec in enumerate(A_CREATE_FIELD_SPECS, start=1):
+            field_id = f"a_{index}"
+            self.a_field_ids[spec.title] = field_id
+            a_fields.append({"field_id": field_id, "title": spec.title, "field_type": spec.field_type})
+        for index, spec in enumerate(B_CREATE_FIELD_SPECS + B_TECH_FIELD_SPECS, start=1):
+            field_id = f"b_{index}"
+            self.b_field_ids[spec.title] = field_id
+            b_fields.append({"field_id": field_id, "title": spec.title, "field_type": spec.field_type})
         self.client.fields[("a_doc", "a_sheet")] = a_fields
         self.client.fields[("b_doc", "b_sheet")] = b_fields
         self.client.records[("b_doc", "b_sheet")] = []
@@ -127,13 +151,14 @@ class SyncServiceTests(unittest.TestCase):
                 "record_id": "a_record_1",
                 "updated_time": 1000,
                 "values": {
-                    "a_1": "需求说明",
-                    "a_4": "2026-04-11 10:00",
-                    "a_5": "高",
-                    "a_6": "BUG",
-                    "a_7": "已记录/待规划",
-                    "a_8": "待确认",
-                    "a_10": {"name": "张三"},
+                    self.a_field_ids[DESCRIPTION_TITLE]: "需求说明",
+                    self.a_field_ids[FEEDBACK_DATE_TITLE]: "2026-04-11 10:00:00",
+                    self.a_field_ids[PRIORITY_TITLE]: "高",
+                    self.a_field_ids[TOPIC_TITLE]: "BUG",
+                    self.a_field_ids[STATUS_TITLE]: "未处理",
+                    self.a_field_ids[CREATOR_TITLE]: {"name": "张三"},
+                    self.a_field_ids[JLC_REPLY_TITLE]: "待确认",
+                    self.a_field_ids[ONES_TITLE]: "ONES-123",
                 },
             }
         ]
@@ -144,8 +169,12 @@ class SyncServiceTests(unittest.TestCase):
         self.assertEqual(len(mappings), 1)
         self.assertEqual(len(self.client.records[("b_doc", "b_sheet")]), 1)
         payload = self.client.records[("b_doc", "b_sheet")][0]["values"]
-        self.assertIn("b_1", payload)
-        self.assertIn("b_7", payload)
+        self.assertEqual(payload[self.b_field_ids[COMPANY_TITLE]][0]["text"], "测试公司")
+        self.assertEqual(payload[self.b_field_ids[FEEDBACK_DATE_TITLE]], "2026-04-11 10:00")
+        self.assertEqual(payload[self.b_field_ids[DESCRIPTION_TITLE]][0]["text"], "需求说明")
+        self.assertEqual(payload[self.b_field_ids[CREATOR_TITLE]][0]["text"], "张三")
+        self.assertEqual(payload[self.b_field_ids[ONES_TITLE]][0]["text"], "ONES-123")
+        self.assertIn(self.b_field_ids[STATUS_TITLE], payload)
 
     def test_media_write_is_split_from_text_write(self) -> None:
         screenshot = self.temp_dir / "shot.png"
@@ -155,11 +184,11 @@ class SyncServiceTests(unittest.TestCase):
                 "record_id": "a_record_2",
                 "updated_time": 2000,
                 "values": {
-                    "a_1": "包含图片",
-                    "a_2": str(screenshot),
-                    "a_5": "一般",
-                    "a_6": "需求",
-                    "a_7": "已记录/待规划",
+                    self.a_field_ids[DESCRIPTION_TITLE]: "包含附件",
+                    self.a_field_ids[ATTACHMENT_TITLE]: str(screenshot),
+                    self.a_field_ids[PRIORITY_TITLE]: "一般",
+                    self.a_field_ids[TOPIC_TITLE]: "需求",
+                    self.a_field_ids[STATUS_TITLE]: "未处理",
                 },
             }
         ]
@@ -170,6 +199,101 @@ class SyncServiceTests(unittest.TestCase):
         self.assertEqual(len(self.client.update_records_calls), 1)
         add_payload = self.client.add_records_calls[0]["records"][0]["values"]
         update_payload = self.client.update_records_calls[0]["records"][0]["values"]
-        self.assertNotIn("b_2", add_payload)
-        self.assertIn("b_2", update_payload)
+        self.assertNotIn(self.b_field_ids[ATTACHMENT_TITLE], add_payload)
+        self.assertIn(self.b_field_ids[ATTACHMENT_TITLE], update_payload)
         self.assertEqual(len(self.client.uploaded_files), 1)
+
+    def test_blank_description_row_is_not_synced_to_b(self) -> None:
+        self.client.records[("a_doc", "a_sheet")] = [
+            {
+                "record_id": "a_record_blank_description",
+                "updated_time": 2500,
+                "values": {
+                    self.a_field_ids[DESCRIPTION_TITLE]: "",
+                    self.a_field_ids[FEEDBACK_DATE_TITLE]: "2026-04-11 10:00:00",
+                    self.a_field_ids[PRIORITY_TITLE]: "高",
+                    self.a_field_ids[TOPIC_TITLE]: "需求",
+                    self.a_field_ids[STATUS_TITLE]: "未处理",
+                    self.a_field_ids[JLC_REPLY_TITLE]: "只有回复，没有描述",
+                },
+            }
+        ]
+
+        self.sync_service.sync_table(int(self.a_table["id"]))
+
+        self.assertEqual(self.client.records[("b_doc", "b_sheet")], [])
+        self.assertEqual(self.repo.list_sync_mappings(a_table_id=int(self.a_table["id"])), [])
+
+    def test_b_to_a_updates_backfill_fields(self) -> None:
+        a_values = {
+            self.a_field_ids[DESCRIPTION_TITLE]: "等待回写",
+            self.a_field_ids[FEEDBACK_DATE_TITLE]: "2026-04-11 10:00:00",
+            self.a_field_ids[PRIORITY_TITLE]: "高",
+            self.a_field_ids[TOPIC_TITLE]: "BUG",
+            self.a_field_ids[STATUS_TITLE]: "未处理",
+            self.a_field_ids[CREATOR_TITLE]: {"name": "张三"},
+            self.a_field_ids[JLC_REPLY_TITLE]: "初始回复",
+            self.a_field_ids[ONES_TITLE]: "ONES-1",
+        }
+        self.client.records[("a_doc", "a_sheet")] = [
+            {"record_id": "a_record_3", "updated_time": 1000, "values": a_values}
+        ]
+
+        self.sync_service.sync_table(int(self.a_table["id"]))
+        b_record = self.client.records[("b_doc", "b_sheet")][0]
+        b_record["updated_time"] = 5000
+        b_record["values"].update(
+            {
+                self.b_field_ids[STATUS_TITLE]: "已开发/待测试",
+                self.b_field_ids[TOPIC_TITLE]: "需求",
+                self.b_field_ids[JLC_REPLY_TITLE]: [{"type": "text", "text": "B侧已回复"}],
+                self.b_field_ids[REPLY_SCREENSHOT_TITLE]: [{"media_id": "media_reply", "name": "reply.png"}],
+                self.b_field_ids[ONES_TITLE]: [{"type": "text", "text": "ONES-2"}],
+            }
+        )
+
+        self.sync_service.sync_table(int(self.a_table["id"]))
+
+        a_record = self.client.records[("a_doc", "a_sheet")][0]
+        self.assertEqual(a_record["values"][self.a_field_ids[STATUS_TITLE]], [{"text": "已开发/待测试"}])
+        self.assertEqual(a_record["values"][self.a_field_ids[TOPIC_TITLE]], [{"text": "需求"}])
+        self.assertEqual(a_record["values"][self.a_field_ids[JLC_REPLY_TITLE]][0]["text"], "B侧已回复")
+        self.assertEqual(a_record["values"][self.a_field_ids[ONES_TITLE]][0]["text"], "ONES-2")
+        self.assertIn(self.a_field_ids[REPLY_SCREENSHOT_TITLE], a_record["values"])
+
+    def test_sync_uses_active_b_table_override(self) -> None:
+        override_docid = "b_doc_override"
+        override_sheet_id = "b_sheet_override"
+        self.client.fields[(override_docid, override_sheet_id)] = deepcopy(self.client.fields[("b_doc", "b_sheet")])
+        self.client.records[(override_docid, override_sheet_id)] = []
+        self.repo.set_state(
+            "admin:active_b_table",
+            json.dumps(
+                {
+                    "title": "新的总表B",
+                    "docid": override_docid,
+                    "sheet_id": override_sheet_id,
+                    "url": "https://example.test/b-override",
+                },
+                ensure_ascii=False,
+            ),
+        )
+        self.management.enable_sync(int(self.a_table["id"]))
+        self.client.records[("a_doc", "a_sheet")] = [
+            {
+                "record_id": "a_record_override",
+                "updated_time": 3000,
+                "values": {
+                    self.a_field_ids[DESCRIPTION_TITLE]: "切换后的同步",
+                    self.a_field_ids[FEEDBACK_DATE_TITLE]: "2026-04-11 10:00:00",
+                    self.a_field_ids[PRIORITY_TITLE]: "高",
+                    self.a_field_ids[TOPIC_TITLE]: "BUG",
+                    self.a_field_ids[STATUS_TITLE]: "未处理",
+                },
+            }
+        ]
+
+        self.sync_service.sync_table(int(self.a_table["id"]))
+
+        self.assertEqual(len(self.client.records[(override_docid, override_sheet_id)]), 1)
+        self.assertEqual(len(self.client.records[("b_doc", "b_sheet")]), 0)

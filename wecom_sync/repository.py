@@ -97,6 +97,23 @@ class Repository:
             raise KeyError(f"A table {table_id} not found")
         return row
 
+    def delete_a_table(self, table_id: int) -> sqlite3.Row | None:
+        row = self.get_a_table_by_id(table_id)
+        if row is None:
+            return None
+        with self.db.connect() as connection:
+            connection.execute("DELETE FROM managed_a_tables WHERE id = ?", (table_id,))
+            connection.execute(
+                "DELETE FROM table_field_bindings WHERE table_side = 'A' AND table_key = ?",
+                (str(table_id),),
+            )
+            connection.execute("DELETE FROM sync_mapping WHERE a_table_id = ?", (table_id,))
+            connection.execute("DELETE FROM media_retry_jobs WHERE table_id = ?", (table_id,))
+            connection.execute("DELETE FROM manual_review_queue WHERE table_id = ?", (table_id,))
+            connection.execute("DELETE FROM sync_audit_log WHERE table_id = ?", (table_id,))
+            connection.commit()
+        return row
+
     def replace_field_bindings(
         self,
         *,
@@ -226,6 +243,13 @@ class Repository:
             ).fetchall()
         return list(rows)
 
+    def reset_b_table_runtime_state(self) -> None:
+        with self.db.connect() as connection:
+            connection.execute("DELETE FROM sync_mapping")
+            connection.execute("DELETE FROM media_retry_jobs")
+            connection.execute("DELETE FROM table_field_bindings WHERE table_side = 'B'")
+            connection.commit()
+
     def has_idempotency_key(self, unique_key: str) -> bool:
         with self.db.connect() as connection:
             row = connection.execute(
@@ -347,6 +371,71 @@ class Repository:
                 """
             ).fetchall()
         return list(rows)
+
+    def list_open_manual_reviews_page(
+        self,
+        *,
+        page: int,
+        limit: int,
+    ) -> tuple[list[sqlite3.Row], int]:
+        safe_page = max(1, page)
+        safe_limit = max(1, min(limit, 150))
+        offset = (safe_page - 1) * safe_limit
+        with self.db.connect() as connection:
+            total_row = connection.execute(
+                """
+                SELECT COUNT(*) AS total
+                FROM manual_review_queue
+                WHERE status = 'OPEN'
+                """
+            ).fetchone()
+            rows = connection.execute(
+                """
+                SELECT * FROM manual_review_queue
+                WHERE status = 'OPEN'
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (safe_limit, offset),
+            ).fetchall()
+        total = 0 if total_row is None else int(total_row["total"])
+        return list(rows), total
+
+    def get_manual_review_by_id(self, review_id: int) -> sqlite3.Row | None:
+        with self.db.connect() as connection:
+            return connection.execute(
+                "SELECT * FROM manual_review_queue WHERE id = ?",
+                (review_id,),
+            ).fetchone()
+
+    def ignore_manual_review(self, review_id: int) -> sqlite3.Row | None:
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                UPDATE manual_review_queue
+                SET status = 'IGNORED', updated_at = ?
+                WHERE id = ? AND status = 'OPEN'
+                """,
+                (now_iso(), review_id),
+            )
+            connection.commit()
+        return self.get_manual_review_by_id(review_id)
+
+    def delete_manual_reviews(self, review_ids: list[int]) -> int:
+        safe_ids = sorted({int(review_id) for review_id in review_ids if int(review_id) > 0})
+        if not safe_ids:
+            return 0
+        placeholders = ", ".join("?" for _ in safe_ids)
+        with self.db.connect() as connection:
+            cursor = connection.execute(
+                f"""
+                DELETE FROM manual_review_queue
+                WHERE status = 'OPEN' AND id IN ({placeholders})
+                """,
+                tuple(safe_ids),
+            )
+            connection.commit()
+        return int(cursor.rowcount or 0)
 
     def add_audit_log(
         self,

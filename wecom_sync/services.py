@@ -3,19 +3,35 @@ from __future__ import annotations
 import json
 import os
 import uuid
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from wecom_sync.config import AppConfig
 from wecom_sync.constants import (
-    A_TABLE_FIELD_SPECS,
+    A_CREATE_FIELD_SPECS,
+    A_ENUM_FIELD_SPECS,
+    ATTACHMENT_TITLE,
+    B_CREATE_FIELD_SPECS,
+    B_TO_A_SYNC_TITLES,
     B_TECH_FIELD_SPECS,
+    COMPANY_TITLE,
     CONFLICT_TITLES,
+    CREATOR_TITLE,
+    DEFAULT_STATUS_TEXT,
+    DESCRIPTION_TITLE,
     DIRECTION_A_TO_B,
     DIRECTION_B_TO_A,
     DOC_TYPE_SMARTSHEET,
+    FEEDBACK_DATE_TITLE,
+    FIELD_TYPE_CREATED_TIME,
+    FIELD_TYPE_DATE_TIME,
+    FIELD_TYPE_SINGLE_SELECT,
+    FIELD_TYPE_TEXT,
+    JLC_REPLY_TITLE,
     KEY_TYPE_FIELD_ID,
+    ONES_TITLE,
     MANUAL_REVIEW_REASON_ENUM_INVALID,
     MANUAL_REVIEW_REASON_MAPPING_MISSING,
     MANUAL_REVIEW_REASON_SYNC_ERROR,
@@ -23,10 +39,16 @@ from wecom_sync.constants import (
     MEDIA_JOB_STATUS_DEAD,
     MEDIA_JOB_STATUS_DONE,
     MEDIA_JOB_STATUS_PENDING,
+    PRIORITY_TITLE,
+    REPLY_SCREENSHOT_TITLE,
     STATUS_ACTIVE,
     STATUS_CREATED_DISABLED,
+    STATUS_TITLE,
     STATUS_PAUSED,
     FieldSpec,
+    SyncFieldMapping,
+    SYNC_FIELD_MAPPING,
+    TOPIC_TITLE,
 )
 from wecom_sync.repository import FieldBindingRow, Repository
 from wecom_sync.utils import deep_copy, json_dumps, normalize_company_name, now_epoch_ms, now_iso, stable_hash, text_cell
@@ -35,6 +57,87 @@ from wecom_sync.wecom_client import WeComApiError, WeComClient, WeComConfigurati
 
 class BusinessRuleError(RuntimeError):
     """Raised when local business rules are violated."""
+
+
+ACTIVE_B_TABLE_STATE_KEY = "admin:active_b_table"
+LAST_CREATED_B_TABLE_STATE_KEY = "admin:last_created_b_table"
+
+
+class BTableConflictError(BusinessRuleError):
+    """Raised when a new B table would replace the current active B table."""
+
+    def __init__(self, existing_info: dict[str, Any]) -> None:
+        self.existing_info = dict(existing_info)
+        current_name = str(
+            existing_info.get("title")
+            or existing_info.get("docid")
+            or "当前 B 表"
+        )
+        super().__init__(f"当前已存在 B 表：{current_name}")
+
+
+def _load_state_json(repo: Repository, state_key: str) -> dict[str, Any]:
+    raw = repo.get_state(state_key)
+    if not raw:
+        return {}
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _normalize_b_table_info(
+    payload: dict[str, Any],
+    *,
+    source: str,
+    configured: bool,
+) -> dict[str, Any]:
+    docid = str(payload.get("docid") or "")
+    sheet_id = str(payload.get("sheet_id") or "")
+    url = str(payload.get("url") or "")
+    if not url and docid:
+        url = f"https://doc.weixin.qq.com/smartsheet/{docid}"
+    return {
+        "title": str(payload.get("title") or ""),
+        "docid": docid,
+        "sheet_id": sheet_id,
+        "url": url,
+        "configured": configured,
+        "available": bool(docid and sheet_id),
+        "source": source,
+    }
+
+
+def _resolve_active_b_table_info(repo: Repository, config: AppConfig) -> dict[str, Any]:
+    configured = bool(config.has_b_target)
+
+    active_state = _load_state_json(repo, ACTIVE_B_TABLE_STATE_KEY)
+    if active_state.get("docid") and active_state.get("sheet_id"):
+        source = "override" if configured else "active"
+        return _normalize_b_table_info(active_state, source=source, configured=configured)
+
+    if configured:
+        return _normalize_b_table_info(
+            {
+                "docid": config.b_docid,
+                "sheet_id": config.b_sheet_id,
+                "title": "",
+                "url": f"https://doc.weixin.qq.com/smartsheet/{config.b_docid}" if config.b_docid else "",
+            },
+            source="config",
+            configured=True,
+        )
+
+    last_created = _load_state_json(repo, LAST_CREATED_B_TABLE_STATE_KEY)
+    if last_created.get("docid") and last_created.get("sheet_id"):
+        return _normalize_b_table_info(last_created, source="latest_created", configured=False)
+
+    return _normalize_b_table_info({}, source="missing", configured=configured)
+
+
+def _b_table_key(docid: str, sheet_id: str) -> str:
+    return f"B:{docid}:{sheet_id}"
 
 
 def _field_title(field: dict[str, Any]) -> str:
@@ -115,6 +218,92 @@ def _record_timestamp_ms(record: dict[str, Any]) -> int:
     return now_epoch_ms()
 
 
+def _extract_text_value(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, dict):
+        for key in ("text", "label", "value", "name", "title"):
+            current = value.get(key)
+            if isinstance(current, str) and current.strip():
+                return current.strip()
+        for current in value.values():
+            text = _extract_text_value(current)
+            if text:
+                return text
+        return ""
+    if isinstance(value, list):
+        for item in value:
+            text = _extract_text_value(item)
+            if text:
+                return text
+        return ""
+    return str(value).strip()
+
+
+def _extract_value_for_title(
+    record: dict[str, Any],
+    *,
+    title: str,
+    fields_by_title: dict[str, dict[str, Any]],
+) -> Any:
+    values = _record_values(record)
+    field = fields_by_title.get(title)
+    if field is not None:
+        field_id = _field_id(field)
+        if field_id in values:
+            return deep_copy(values.get(field_id))
+    return deep_copy(values.get(title))
+
+
+def _parse_datetime_value(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        number = int(value)
+        if number > 10_000_000_000:
+            return datetime.fromtimestamp(number / 1000)
+        if number > 0:
+            return datetime.fromtimestamp(number)
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.isdigit():
+            return _parse_datetime_value(int(text))
+        normalized = text.replace("Z", "+00:00").replace("/", "-")
+        try:
+            return datetime.fromisoformat(normalized)
+        except ValueError:
+            pass
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+            try:
+                return datetime.strptime(text, fmt)
+            except ValueError:
+                continue
+        return None
+    if isinstance(value, dict):
+        for key in ("timestamp", "time", "datetime", "date", "value", "text"):
+            if key in value:
+                parsed = _parse_datetime_value(value.get(key))
+                if parsed is not None:
+                    return parsed
+        return None
+    if isinstance(value, list):
+        for item in value:
+            parsed = _parse_datetime_value(item)
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _is_unprocessed_status(status_text: str) -> bool:
+    clean = (status_text or "").strip()
+    return clean in {"", DEFAULT_STATUS_TEXT, "未处理"}
+
+
 def _option_texts(spec: FieldSpec) -> set[str]:
     options = (
         spec.property.get("property_single_select", {})
@@ -128,6 +317,14 @@ def _option_texts(spec: FieldSpec) -> set[str]:
             if text:
                 values.add(text)
     return values
+
+
+def _mapping_title_for_side(mapping: SyncFieldMapping, side: str) -> str | None:
+    if side == "A":
+        return mapping.a_title
+    if side == "B":
+        return mapping.b_title
+    raise ValueError(f"unknown mapping side: {side}")
 
 
 def _serialize_row_uuid_fields(
@@ -203,7 +400,6 @@ class ManagementService:
         self.repo = repo
         self.client = client
         self.config = config
-        self.b_table_key = f"B:{self.config.b_docid}:{self.config.b_sheet_id}"
 
     def create_a_table(self, company_name: str) -> CreateATableResult:
         normalized_name = normalize_company_name(company_name)
@@ -264,10 +460,89 @@ class ManagementService:
     def list_a_tables(self) -> list[dict[str, Any]]:
         return [dict(row) for row in self.repo.list_a_tables()]
 
-    def create_b_table(self, title: str) -> CreateBTableResult:
+    def get_b_table_info(self) -> dict[str, Any]:
+        return _resolve_active_b_table_info(self.repo, self.config)
+
+    def get_dashboard_summary(self) -> dict[str, Any]:
+        tables = self.list_a_tables()
+        summary = {
+            "a_table_count": len(tables),
+            "today_requirement_count": 0,
+            "today_bug_count": 0,
+            "today_other_count": 0,
+            "open_feedback_count": 0,
+            "active_a_table_count": sum(1 for table in tables if str(table.get("status")) == STATUS_ACTIVE),
+            "paused_a_table_count": sum(1 for table in tables if str(table.get("status")) == STATUS_PAUSED),
+            "pending_a_table_count": sum(
+                1 for table in tables if str(table.get("status")) == STATUS_CREATED_DISABLED
+            ),
+            "b_table_available": False,
+        }
+
+        if self.config.can_create_remote:
+            for table in tables:
+                docid = str(table.get("docid") or "")
+                sheet_id = str(table.get("sheet_id") or "")
+                if not docid or not sheet_id:
+                    continue
+                try:
+                    a_fields = self.client.get_all_fields(docid=docid, sheet_id=sheet_id)
+                    a_records = self.client.get_all_records(docid=docid, sheet_id=sheet_id)
+                except Exception:  # noqa: BLE001
+                    continue
+                a_fields_by_title = {_field_title(field): field for field in a_fields}
+                for record in a_records:
+                    status = _extract_text_value(
+                        _extract_value_for_title(
+                            record,
+                            title=STATUS_TITLE,
+                            fields_by_title=a_fields_by_title,
+                        )
+                    )
+                    if _is_unprocessed_status(status):
+                        summary["open_feedback_count"] += 1
+
+        b_info = self.get_b_table_info()
+        docid = str(b_info.get("docid") or "")
+        sheet_id = str(b_info.get("sheet_id") or "")
+        if not docid or not sheet_id or not self.config.can_create_remote:
+            return summary
+
+        fields = self.client.get_all_fields(docid=docid, sheet_id=sheet_id)
+        records = self.client.get_all_records(
+            docid=docid,
+            sheet_id=sheet_id,
+            view_id=self.config.b_view_id,
+        )
+        fields_by_title = {_field_title(field): field for field in fields}
+        today = datetime.now().astimezone().date()
+
+        for record in records:
+            topic = _extract_text_value(
+                _extract_value_for_title(record, title=TOPIC_TITLE, fields_by_title=fields_by_title)
+            )
+            feedback_time = _parse_datetime_value(
+                _extract_value_for_title(record, title=FEEDBACK_DATE_TITLE, fields_by_title=fields_by_title)
+            )
+
+            if feedback_time is not None and feedback_time.date() == today:
+                if topic == "需求":
+                    summary["today_requirement_count"] += 1
+                elif topic == "BUG":
+                    summary["today_bug_count"] += 1
+                elif topic == "其他":
+                    summary["today_other_count"] += 1
+
+        summary["b_table_available"] = True
+        return summary
+
+    def create_b_table(self, title: str, *, replace_existing: bool = False) -> CreateBTableResult:
         clean_title = (title or "").strip() or "总表B"
         if not self.config.can_create_remote:
             raise WeComConfigurationError("缺少企业微信配置，无法创建 B 表")
+        current = self.get_b_table_info()
+        if current.get("available") and not replace_existing:
+            raise BTableConflictError(current)
 
         response = self.client.create_doc(
             title=clean_title,
@@ -288,43 +563,73 @@ class ManagementService:
         self._replace_sheet_fields(
             docid=docid,
             sheet_id=sheet_id,
-            specs=A_TABLE_FIELD_SPECS + B_TECH_FIELD_SPECS,
+            specs=B_CREATE_FIELD_SPECS + B_TECH_FIELD_SPECS,
         )
         url = str(response.get("url") or f"https://doc.weixin.qq.com/smartsheet/{docid}")
-        return CreateBTableResult(
+        result = CreateBTableResult(
             title=clean_title,
             docid=docid,
             sheet_id=sheet_id,
             url=url,
         )
+        self.repo.set_state(LAST_CREATED_B_TABLE_STATE_KEY, json_dumps(asdict(result)))
+        previous_docid = str(current.get("docid") or "")
+        previous_sheet_id = str(current.get("sheet_id") or "")
+        if previous_docid != result.docid or previous_sheet_id != result.sheet_id:
+            self.repo.reset_b_table_runtime_state()
+        self.repo.set_state(ACTIVE_B_TABLE_STATE_KEY, json_dumps(asdict(result)))
+        self._replace_b_table_bindings(docid=result.docid, sheet_id=result.sheet_id)
+        return result
+
+    def delete_a_table(self, table_id: int) -> dict[str, Any]:
+        row = self.repo.delete_a_table(table_id)
+        if row is None:
+            raise BusinessRuleError(f"A 表不存在: {table_id}")
+        return {
+            "id": int(row["id"]),
+            "company_name": str(row["company_name"]),
+            "deleted": True,
+            "docid": str(row["docid"]),
+            "sheet_id": str(row["sheet_id"]),
+        }
 
     def enable_sync(self, table_id: int) -> dict[str, Any]:
         row = self.repo.get_a_table_by_id(table_id)
         if row is None:
             raise BusinessRuleError(f"A 表不存在: {table_id}")
-        if not self.config.has_b_target:
+        b_info = self.get_b_table_info()
+        b_docid = str(b_info.get("docid") or "")
+        b_sheet_id = str(b_info.get("sheet_id") or "")
+        if not b_docid or not b_sheet_id:
             raise WeComConfigurationError("缺少 B 表 docid/sheet_id，无法启用同步")
-
-        self._ensure_b_technical_fields()
+        b_table_key = _b_table_key(b_docid, b_sheet_id)
 
         a_fields = self.client.get_all_fields(docid=str(row["docid"]), sheet_id=str(row["sheet_id"]))
-        b_fields = self.client.get_all_fields(docid=self.config.b_docid, sheet_id=self.config.b_sheet_id)
+        b_fields = self.client.get_all_fields(docid=b_docid, sheet_id=b_sheet_id)
 
-        a_bindings = self._build_bindings_from_specs(
+        a_bindings = self._build_bindings_from_mappings(
             table_side="A",
             table_key=str(row["id"]),
             fields=a_fields,
-            specs=A_TABLE_FIELD_SPECS,
+            mappings=SYNC_FIELD_MAPPING,
         )
-        b_bindings = self._build_bindings_from_specs(
+        b_bindings = self._build_bindings_from_mappings(
             table_side="B",
-            table_key=self.b_table_key,
+            table_key=b_table_key,
             fields=b_fields,
-            specs=A_TABLE_FIELD_SPECS + B_TECH_FIELD_SPECS,
+            mappings=SYNC_FIELD_MAPPING,
+        )
+        b_bindings.extend(
+            self._build_bindings_from_specs(
+                table_side="B",
+                table_key=b_table_key,
+                fields=b_fields,
+                specs=B_TECH_FIELD_SPECS,
+            )
         )
 
         self.repo.replace_field_bindings(table_side="A", table_key=str(row["id"]), bindings=a_bindings)
-        self.repo.replace_field_bindings(table_side="B", table_key=self.b_table_key, bindings=b_bindings)
+        self.repo.replace_field_bindings(table_side="B", table_key=b_table_key, bindings=b_bindings)
         updated = self.repo.update_a_table_status(table_id, STATUS_ACTIVE)
         return dict(updated)
 
@@ -342,7 +647,7 @@ class ManagementService:
         table_key: str,
         fields: list[dict[str, Any]],
         specs: list[FieldSpec],
-    ) -> list[FieldBindingRow]:
+        ) -> list[FieldBindingRow]:
         bindings: list[FieldBindingRow] = []
         for spec in specs:
             field = _field_by_title(fields, spec.title)
@@ -358,6 +663,36 @@ class ManagementService:
                     sync_to_b=spec.sync_to_b,
                     sync_to_a=spec.sync_to_a,
                     is_media=spec.is_media,
+                )
+            )
+        return bindings
+
+    def _build_bindings_from_mappings(
+        self,
+        *,
+        table_side: str,
+        table_key: str,
+        fields: list[dict[str, Any]],
+        mappings: list[SyncFieldMapping],
+    ) -> list[FieldBindingRow]:
+        bindings: list[FieldBindingRow] = []
+        for mapping in mappings:
+            remote_title = _mapping_title_for_side(mapping, table_side)
+            if remote_title is None:
+                continue
+            field = _field_by_title(fields, remote_title)
+            if field is None:
+                raise BusinessRuleError(f"{table_side} 表缺少字段: {remote_title}")
+            bindings.append(
+                FieldBindingRow(
+                    table_side=table_side,
+                    table_key=table_key,
+                    title=mapping.title,
+                    field_id=_field_id(field),
+                    field_type=_field_type(field),
+                    sync_to_b=mapping.sync_to_b,
+                    sync_to_a=mapping.sync_to_a,
+                    is_media=mapping.is_media,
                 )
             )
         return bindings
@@ -393,7 +728,14 @@ class ManagementService:
         return str(sheet_id)
 
     def _normalize_initial_sheet(self, *, docid: str, sheet_id: str) -> None:
-        self._replace_sheet_fields(docid=docid, sheet_id=sheet_id, specs=A_TABLE_FIELD_SPECS)
+        self._replace_sheet_fields(docid=docid, sheet_id=sheet_id, specs=A_CREATE_FIELD_SPECS)
+        self._trim_initial_records(docid=docid, sheet_id=sheet_id, keep_count=2)
+
+    def _trim_initial_records(self, *, docid: str, sheet_id: str, keep_count: int) -> None:
+        records = self.client.get_all_records(docid=docid, sheet_id=sheet_id)
+        removable_ids = [_record_id(record) for record in records[keep_count:] if _record_id(record)]
+        if removable_ids:
+            self.client.delete_records(docid=docid, sheet_id=sheet_id, record_ids=removable_ids)
 
     def _replace_sheet_fields(
         self,
@@ -411,16 +753,31 @@ class ManagementService:
                 pass
 
         current_fields = self.client.get_all_fields(docid=docid, sheet_id=sheet_id)
-        missing_payloads = []
-        for spec in specs:
-            if _field_by_title(current_fields, spec.title) is None:
-                field_payload = self._build_field_payload(spec, current_fields)
-                missing_payloads.append(field_payload)
-        if missing_payloads:
-            self.client.add_fields(docid=docid, sheet_id=sheet_id, fields=missing_payloads)
+        missing_specs = [spec for spec in specs if _field_by_title(current_fields, spec.title) is None]
+        for spec in missing_specs:
+            field_payload = self._build_field_payload(spec, current_fields)
+            self.client.add_fields(docid=docid, sheet_id=sheet_id, fields=[field_payload])
+            current_fields = self.client.get_all_fields(docid=docid, sheet_id=sheet_id)
+        desired_titles = {spec.title for spec in specs}
+        final_fields = self.client.get_all_fields(docid=docid, sheet_id=sheet_id)
+        extra_field_ids = [
+            _field_id(field)
+            for field in final_fields
+            if _field_id(field) and _field_title(field) not in desired_titles
+        ]
+        if extra_field_ids:
+            try:
+                self.client.delete_fields(docid=docid, sheet_id=sheet_id, field_ids=extra_field_ids)
+            except WeComApiError:
+                pass
 
     def _ensure_b_technical_fields(self) -> None:
-        fields = self.client.get_all_fields(docid=self.config.b_docid, sheet_id=self.config.b_sheet_id)
+        b_info = self.get_b_table_info()
+        docid = str(b_info.get("docid") or "")
+        sheet_id = str(b_info.get("sheet_id") or "")
+        if not docid or not sheet_id:
+            raise WeComConfigurationError("缺少 B 表 docid/sheet_id，无法补齐技术字段")
+        fields = self.client.get_all_fields(docid=docid, sheet_id=sheet_id)
         missing_payloads = []
         for spec in B_TECH_FIELD_SPECS:
             if _field_by_title(fields, spec.title) is None:
@@ -429,10 +786,29 @@ class ManagementService:
                 missing_payloads.append(payload)
         if missing_payloads:
             self.client.add_fields(
-                docid=self.config.b_docid,
-                sheet_id=self.config.b_sheet_id,
+                docid=docid,
+                sheet_id=sheet_id,
                 fields=missing_payloads,
             )
+
+    def _replace_b_table_bindings(self, *, docid: str, sheet_id: str) -> None:
+        b_fields = self.client.get_all_fields(docid=docid, sheet_id=sheet_id)
+        table_key = _b_table_key(docid, sheet_id)
+        b_bindings = self._build_bindings_from_mappings(
+            table_side="B",
+            table_key=table_key,
+            fields=b_fields,
+            mappings=SYNC_FIELD_MAPPING,
+        )
+        b_bindings.extend(
+            self._build_bindings_from_specs(
+                table_side="B",
+                table_key=table_key,
+                fields=b_fields,
+                specs=B_TECH_FIELD_SPECS,
+            )
+        )
+        self.repo.replace_field_bindings(table_side="B", table_key=table_key, bindings=b_bindings)
 
     def _build_field_payload(
         self,
@@ -441,14 +817,9 @@ class ManagementService:
     ) -> dict[str, Any]:
         payload = {"field_title": spec.title, "field_type": spec.field_type}
         payload.update(spec.property)
-        if spec.field_type == "FIELD_TYPE_DATE_TIME" and "property_date_time" not in payload:
+        if spec.field_type == FIELD_TYPE_DATE_TIME and "property_date_time" not in payload:
             for field in current_fields:
-                if _field_type(field) == "FIELD_TYPE_DATE_TIME" and field.get("property_date_time"):
-                    payload["property_date_time"] = deep_copy(field["property_date_time"])
-                    break
-        if spec.field_type == "FIELD_TYPE_DATE_TIME":
-            for field in current_fields:
-                if _field_type(field) == "FIELD_TYPE_DATE_TIME" and field.get("property_date_time"):
+                if _field_type(field) == FIELD_TYPE_DATE_TIME and field.get("property_date_time"):
                     payload["property_date_time"] = deep_copy(field["property_date_time"])
                     break
         return payload
@@ -459,7 +830,6 @@ class SyncService:
         self.repo = repo
         self.client = client
         self.config = config
-        self.b_table_key = f"B:{self.config.b_docid}:{self.config.b_sheet_id}"
 
     def run_cycle(self) -> dict[str, Any]:
         synced = 0
@@ -492,20 +862,28 @@ class SyncService:
         table = self.repo.get_a_table_by_id(table_id)
         if table is None:
             raise BusinessRuleError(f"A 表不存在: {table_id}")
+        b_info = _resolve_active_b_table_info(self.repo, self.config)
+        b_docid = str(b_info.get("docid") or "")
+        b_sheet_id = str(b_info.get("sheet_id") or "")
+        if not b_docid or not b_sheet_id:
+            raise WeComConfigurationError("缺少 B 表 docid/sheet_id，无法执行同步")
+        b_table_key = _b_table_key(b_docid, b_sheet_id)
         a_bindings = self.repo.get_field_bindings(table_side="A", table_key=str(table_id))
-        b_bindings = self.repo.get_field_bindings(table_side="B", table_key=self.b_table_key)
+        b_bindings = self.repo.get_field_bindings(table_side="B", table_key=b_table_key)
         if not a_bindings or not b_bindings:
             raise BusinessRuleError(f"A 表 {table_id} 尚未启用同步或字段绑定缺失")
 
         a_records = self.client.get_all_records(docid=str(table["docid"]), sheet_id=str(table["sheet_id"]))
         b_records = self.client.get_all_records(
-            docid=self.config.b_docid,
-            sheet_id=self.config.b_sheet_id,
+            docid=b_docid,
+            sheet_id=b_sheet_id,
             view_id=self.config.b_view_id,
         )
         b_records_by_id = {_record_id(record): record for record in b_records if _record_id(record)}
         self._sync_a_to_b(
             table=dict(table),
+            b_docid=b_docid,
+            b_sheet_id=b_sheet_id,
             a_records=a_records,
             b_records_by_id=b_records_by_id,
             a_bindings=a_bindings,
@@ -522,13 +900,18 @@ class SyncService:
     def process_media_jobs(self) -> dict[str, int]:
         processed = 0
         failed = 0
+        b_info = _resolve_active_b_table_info(self.repo, self.config)
+        b_docid = str(b_info.get("docid") or "")
+        b_sheet_id = str(b_info.get("sheet_id") or "")
         for row in self.repo.list_pending_media_jobs():
             payload = json.loads(str(row["payload_json"]))
             try:
                 if str(row["direction"]) == DIRECTION_A_TO_B:
+                    if not b_docid or not b_sheet_id:
+                        raise WeComConfigurationError("缺少 B 表 docid/sheet_id，无法处理媒体补偿")
                     self.client.update_records(
-                        docid=self.config.b_docid,
-                        sheet_id=self.config.b_sheet_id,
+                        docid=b_docid,
+                        sheet_id=b_sheet_id,
                         records=[payload],
                         key_type=KEY_TYPE_FIELD_ID,
                     )
@@ -573,6 +956,8 @@ class SyncService:
         self,
         *,
         table: dict[str, Any],
+        b_docid: str,
+        b_sheet_id: str,
         a_records: list[dict[str, Any]],
         b_records_by_id: dict[str, dict[str, Any]],
         a_bindings: list[FieldBindingRow],
@@ -585,14 +970,17 @@ class SyncService:
             if not a_record_key:
                 continue
             values_by_title = _extract_title_values(a_record, a_sync_bindings)
-            if self._all_values_blank(values_by_title):
+            if not self._has_syncable_business_content(values_by_title):
                 continue
+            values_by_title = self._apply_sync_defaults(values_by_title)
+            values_by_title[COMPANY_TITLE] = str(table.get("company_name") or "")
             self._validate_enum(table_id=int(table["id"]), values_by_title=values_by_title)
             mapping = self.repo.get_sync_mapping_by_a_key(
                 a_table_id=int(table["id"]),
                 a_record_key=a_record_key,
             )
-            a_hash = _payload_hash_for_fields(values_by_title, [binding.title for binding in a_sync_bindings])
+            hash_titles = [binding.title for binding in a_sync_bindings] + [COMPANY_TITLE]
+            a_hash = _payload_hash_for_fields(values_by_title, hash_titles)
 
             b_record = b_records_by_id.get(str(mapping["b_record_key"])) if mapping is not None else None
             b_timestamp = _record_timestamp_ms(b_record) if b_record else 0
@@ -626,8 +1014,8 @@ class SyncService:
                 )
                 b_record_key = self._write_outbound_record(
                     direction=DIRECTION_A_TO_B,
-                    docid=self.config.b_docid,
-                    sheet_id=self.config.b_sheet_id,
+                    docid=b_docid,
+                    sheet_id=b_sheet_id,
                     target_record_key=None,
                     outbound_values=outbound_values,
                     target_bindings=b_bindings,
@@ -639,7 +1027,7 @@ class SyncService:
                     b_record_key=b_record_key,
                     sync_row_uuid=row_uuid,
                     last_a_hash=a_hash,
-                    last_b_hash=_payload_hash_for_fields(values_by_title, [title for title in CONFLICT_TITLES]),
+                    last_b_hash=_payload_hash_for_fields(values_by_title, B_TO_A_SYNC_TITLES),
                     last_decision_source="A",
                 )
                 self.repo.add_audit_log(
@@ -655,14 +1043,14 @@ class SyncService:
                 if outbound_values:
                     self._write_outbound_record(
                         direction=DIRECTION_A_TO_B,
-                        docid=self.config.b_docid,
-                        sheet_id=self.config.b_sheet_id,
+                        docid=b_docid,
+                        sheet_id=b_sheet_id,
                         target_record_key=b_record_key,
                         outbound_values=outbound_values,
                         target_bindings=b_bindings,
                         table_id=int(table["id"]),
                     )
-                b_hash = _payload_hash_for_fields(values_by_title, [title for title in CONFLICT_TITLES])
+                b_hash = _payload_hash_for_fields(values_by_title, B_TO_A_SYNC_TITLES)
                 self.repo.upsert_sync_mapping(
                     a_table_id=int(table["id"]),
                     a_record_key=a_record_key,
@@ -726,6 +1114,7 @@ class SyncService:
                 continue
 
             values_by_title = _extract_title_values(b_record, b_sync_bindings)
+            values_by_title = self._apply_sync_defaults(values_by_title)
             b_hash = _payload_hash_for_fields(values_by_title, [binding.title for binding in b_sync_bindings])
             if str(mapping["last_b_hash"] or "") == b_hash:
                 continue
@@ -753,6 +1142,7 @@ class SyncService:
                 )
 
             a_values = _extract_title_values(a_record, [binding for binding in a_bindings if binding.sync_to_b])
+            a_values = self._apply_sync_defaults(a_values)
             self.repo.upsert_sync_mapping(
                 a_table_id=int(table["id"]),
                 a_record_key=a_record_key,
@@ -790,22 +1180,24 @@ class SyncService:
     def _normalize_cell_value_for_target(self, binding: FieldBindingRow, value: Any) -> Any:
         if value is None:
             return value
-        if binding.field_type == "FIELD_TYPE_TEXT":
-            if isinstance(value, str):
-                return [text_cell(value)]
-            return value
-        if binding.field_type == "FIELD_TYPE_SINGLE_SELECT":
+        if binding.field_type == FIELD_TYPE_TEXT:
+            return [text_cell(_extract_text_value(value))]
+        if binding.field_type == FIELD_TYPE_SINGLE_SELECT:
             text = self._extract_enum_text(value)
             if text:
                 return [{"text": text}]
             return value
+        if binding.field_type in {FIELD_TYPE_DATE_TIME, FIELD_TYPE_CREATED_TIME}:
+            parsed = _parse_datetime_value(value)
+            if parsed is not None:
+                return parsed.strftime("%Y-%m-%d %H:%M")
         return value
 
     def _validate_enum(self, *, table_id: int, values_by_title: dict[str, Any]) -> None:
-        for spec in A_TABLE_FIELD_SPECS:
+        for spec in A_ENUM_FIELD_SPECS:
             if spec.title not in values_by_title:
                 continue
-            if spec.field_type != "FIELD_TYPE_SINGLE_SELECT":
+            if spec.field_type != FIELD_TYPE_SINGLE_SELECT:
                 continue
             allowed = _option_texts(spec)
             value = values_by_title.get(spec.title)
@@ -847,6 +1239,28 @@ class SyncService:
             if a_timestamp > b_timestamp:
                 allowed_titles.append(title)
         return allowed_titles
+
+    def _apply_sync_defaults(self, values_by_title: dict[str, Any]) -> dict[str, Any]:
+        normalized = dict(values_by_title)
+        status_text = self._extract_enum_text(normalized.get(STATUS_TITLE))
+        if not status_text and STATUS_TITLE in normalized:
+            normalized[STATUS_TITLE] = DEFAULT_STATUS_TEXT
+        return normalized
+
+    def _has_syncable_business_content(self, values_by_title: dict[str, Any]) -> bool:
+        if self._is_blank_value(values_by_title.get(DESCRIPTION_TITLE)):
+            return False
+        candidate_titles = (
+            DESCRIPTION_TITLE,
+            ATTACHMENT_TITLE,
+            PRIORITY_TITLE,
+            TOPIC_TITLE,
+            STATUS_TITLE,
+            JLC_REPLY_TITLE,
+            REPLY_SCREENSHOT_TITLE,
+            ONES_TITLE,
+        )
+        return any(not self._is_blank_value(values_by_title.get(title)) for title in candidate_titles)
 
     def _write_outbound_record(
         self,
