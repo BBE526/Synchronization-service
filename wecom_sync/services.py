@@ -34,6 +34,7 @@ from wecom_sync.constants import (
     ONES_TITLE,
     MANUAL_REVIEW_REASON_ENUM_INVALID,
     MANUAL_REVIEW_REASON_MAPPING_MISSING,
+    MANUAL_REVIEW_REASON_REMOTE_DELETE_FAILED,
     MANUAL_REVIEW_REASON_SYNC_ERROR,
     MEDIA_FIELD_TYPES,
     MEDIA_JOB_STATUS_DEAD,
@@ -138,6 +139,24 @@ def _resolve_active_b_table_info(repo: Repository, config: AppConfig) -> dict[st
 
 def _b_table_key(docid: str, sheet_id: str) -> str:
     return f"B:{docid}:{sheet_id}"
+
+
+def _is_blank_cell_value(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, list):
+        if not value:
+            return True
+        return all(_is_blank_cell_value(item) for item in value)
+    if isinstance(value, dict):
+        if not value:
+            return True
+        if "text" in value and isinstance(value["text"], str):
+            return not value["text"].strip()
+        return all(_is_blank_cell_value(item) for item in value.values())
+    return False
 
 
 def _field_title(field: dict[str, Any]) -> str:
@@ -346,6 +365,23 @@ def _payload_hash_for_fields(source_values_by_title: dict[str, Any], titles: lis
     return stable_hash(data)
 
 
+def _extract_sync_tech_values(
+    record: dict[str, Any],
+    b_bindings: list[FieldBindingRow],
+) -> dict[str, str]:
+    tech_bindings = [
+        binding
+        for binding in b_bindings
+        if binding.title in {"_sync_a_instance_key", "_sync_a_record_key"}
+    ]
+    values = _extract_title_values(record, tech_bindings)
+    return {
+        title: _extract_text_value(value)
+        for title, value in values.items()
+        if _extract_text_value(value)
+    }
+
+
 def _extract_title_values(
     record: dict[str, Any],
     bindings: list[FieldBindingRow],
@@ -499,7 +535,12 @@ class ManagementService:
                             fields_by_title=a_fields_by_title,
                         )
                     )
-                    if _is_unprocessed_status(status):
+                    description = _extract_value_for_title(
+                        record,
+                        title=DESCRIPTION_TITLE,
+                        fields_by_title=a_fields_by_title,
+                    )
+                    if _is_unprocessed_status(status) and not _is_blank_cell_value(description):
                         summary["open_feedback_count"] += 1
 
         b_info = self.get_b_table_info()
@@ -524,8 +565,17 @@ class ManagementService:
             feedback_time = _parse_datetime_value(
                 _extract_value_for_title(record, title=FEEDBACK_DATE_TITLE, fields_by_title=fields_by_title)
             )
+            description = _extract_value_for_title(
+                record,
+                title=DESCRIPTION_TITLE,
+                fields_by_title=fields_by_title,
+            )
 
-            if feedback_time is not None and feedback_time.date() == today:
+            if (
+                feedback_time is not None
+                and feedback_time.date() == today
+                and not _is_blank_cell_value(description)
+            ):
                 if topic == "需求":
                     summary["today_requirement_count"] += 1
                 elif topic == "BUG":
@@ -581,17 +631,54 @@ class ManagementService:
         self._replace_b_table_bindings(docid=result.docid, sheet_id=result.sheet_id)
         return result
 
-    def delete_a_table(self, table_id: int) -> dict[str, Any]:
-        row = self.repo.delete_a_table(table_id)
+    def delete_a_table(self, table_id: int, *, mode: str = "local_only") -> dict[str, Any]:
+        row = self.repo.get_a_table_by_id(table_id)
         if row is None:
             raise BusinessRuleError(f"A 表不存在: {table_id}")
-        return {
-            "id": int(row["id"]),
-            "company_name": str(row["company_name"]),
+        if mode not in {"local_only", "local_and_remote"}:
+            raise BusinessRuleError(f"不支持的删除模式: {mode}")
+
+        remote_error = ""
+        deleted_remote = False
+        queued_for_manual_review = False
+        if mode == "local_and_remote":
+            try:
+                self.client.delete_doc(docid=str(row["docid"]))
+                deleted_remote = True
+            except (WeComApiError, WeComConfigurationError) as exc:
+                remote_error = str(exc)
+
+        deleted_row = self.repo.delete_a_table(table_id)
+        if deleted_row is None:
+            raise BusinessRuleError(f"A 表不存在: {table_id}")
+
+        if mode == "local_and_remote" and remote_error:
+            self.repo.enqueue_manual_review(
+                reason=MANUAL_REVIEW_REASON_REMOTE_DELETE_FAILED,
+                table_id=table_id,
+                payload={
+                    "company_name": str(row["company_name"]),
+                    "docid": str(row["docid"]),
+                    "sheet_id": str(row["sheet_id"]),
+                    "error": remote_error,
+                    "phase": "delete_a_table",
+                },
+            )
+            queued_for_manual_review = True
+
+        response = {
+            "id": int(deleted_row["id"]),
+            "company_name": str(deleted_row["company_name"]),
             "deleted": True,
-            "docid": str(row["docid"]),
-            "sheet_id": str(row["sheet_id"]),
+            "deleted_local": True,
+            "deleted_remote": deleted_remote,
+            "docid": str(deleted_row["docid"]),
+            "sheet_id": str(deleted_row["sheet_id"]),
+            "queued_for_manual_review": queued_for_manual_review,
         }
+        if remote_error:
+            response["remote_error"] = remote_error
+        return response
 
     def enable_sync(self, table_id: int) -> dict[str, Any]:
         row = self.repo.get_a_table_by_id(table_id)
@@ -862,6 +949,7 @@ class SyncService:
         table = self.repo.get_a_table_by_id(table_id)
         if table is None:
             raise BusinessRuleError(f"A 表不存在: {table_id}")
+        self.repo.deduplicate_open_manual_reviews()
         b_info = _resolve_active_b_table_info(self.repo, self.config)
         b_docid = str(b_info.get("docid") or "")
         b_sheet_id = str(b_info.get("sheet_id") or "")
@@ -894,6 +982,12 @@ class SyncService:
             a_records=a_records,
             b_records_by_id=b_records_by_id,
             a_bindings=a_bindings,
+            b_bindings=b_bindings,
+        )
+        self._close_resolved_mapping_missing_reviews(
+            table=dict(table),
+            a_records=a_records,
+            b_records_by_id=b_records_by_id,
             b_bindings=b_bindings,
         )
 
@@ -1083,22 +1177,24 @@ class SyncService:
         a_records_by_id = {_record_id(record): record for record in a_records if _record_id(record)}
 
         for b_record_key, b_record in b_records_by_id.items():
+            tech_values = _extract_sync_tech_values(b_record, b_bindings)
+            target_a_instance_key = tech_values.get("_sync_a_instance_key", "")
+            target_a_record_key = tech_values.get("_sync_a_record_key", "")
+            if target_a_instance_key and target_a_instance_key != str(table["id"]):
+                continue
+
             mapping = self.repo.get_sync_mapping_by_b_key(
                 a_table_id=int(table["id"]),
                 b_record_key=b_record_key,
             )
             if mapping is None:
-                tech_values = _extract_title_values(
-                    b_record,
-                    [binding for binding in b_bindings if binding.title == "_sync_a_record_key"],
-                )
-                if tech_values.get("_sync_a_record_key"):
+                if target_a_record_key:
                     self.repo.enqueue_manual_review(
                         reason=MANUAL_REVIEW_REASON_MAPPING_MISSING,
                         table_id=int(table["id"]),
                         payload={
                             "b_record_key": b_record_key,
-                            "a_record_key": tech_values["_sync_a_record_key"],
+                            "a_record_key": target_a_record_key,
                         },
                     )
                 continue
@@ -1160,6 +1256,58 @@ class SyncService:
                 action="update",
                 details={"titles": list(values_by_title.keys())},
             )
+
+    def _close_resolved_mapping_missing_reviews(
+        self,
+        *,
+        table: dict[str, Any],
+        a_records: list[dict[str, Any]],
+        b_records_by_id: dict[str, dict[str, Any]],
+        b_bindings: list[FieldBindingRow],
+    ) -> None:
+        open_reviews = self.repo.list_open_manual_reviews_by_reason(
+            reason=MANUAL_REVIEW_REASON_MAPPING_MISSING,
+            table_id=int(table["id"]),
+        )
+        if not open_reviews:
+            return
+
+        a_records_by_id = {_record_id(record): record for record in a_records if _record_id(record)}
+        resolved_ids: list[int] = []
+        for review in open_reviews:
+            try:
+                payload = json.loads(str(review["payload_json"]))
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+
+            b_record_key = str(payload.get("b_record_key") or "").strip()
+            if not b_record_key:
+                continue
+
+            b_record = b_records_by_id.get(b_record_key)
+            if b_record is not None:
+                tech_values = _extract_sync_tech_values(b_record, b_bindings)
+                target_a_instance_key = tech_values.get("_sync_a_instance_key", "")
+                if target_a_instance_key and target_a_instance_key != str(table["id"]):
+                    resolved_ids.append(int(review["id"]))
+                    continue
+
+            mapping = self.repo.get_sync_mapping_by_b_key(
+                a_table_id=int(table["id"]),
+                b_record_key=b_record_key,
+            )
+            if mapping is not None and str(mapping["a_record_key"]) in a_records_by_id:
+                resolved_ids.append(int(review["id"]))
+                continue
+
+            mapping_owner = self.repo.get_sync_mapping_by_b_key_any(b_record_key=b_record_key)
+            if mapping_owner is not None and int(mapping_owner["a_table_id"]) != int(table["id"]):
+                resolved_ids.append(int(review["id"]))
+
+        if resolved_ids:
+            self.repo.update_manual_review_statuses(resolved_ids, status="RESOLVED")
 
     def _build_outbound_values(
         self,
@@ -1353,21 +1501,7 @@ class SyncService:
         return all(self._is_blank_value(value) for value in values_by_title.values())
 
     def _is_blank_value(self, value: Any) -> bool:
-        if value is None:
-            return True
-        if isinstance(value, str):
-            return not value.strip()
-        if isinstance(value, list):
-            if not value:
-                return True
-            return all(self._is_blank_value(item) for item in value)
-        if isinstance(value, dict):
-            if not value:
-                return True
-            if "text" in value and isinstance(value["text"], str):
-                return not value["text"].strip()
-            return all(self._is_blank_value(item) for item in value.values())
-        return False
+        return _is_blank_cell_value(value)
 
     def _prepare_media_value(self, value: Any) -> Any:
         if isinstance(value, str):

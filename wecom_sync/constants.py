@@ -19,6 +19,7 @@ DOC_TYPE_SMARTSHEET = 10
 MANUAL_REVIEW_REASON_MAPPING_MISSING = "mapping_missing"
 MANUAL_REVIEW_REASON_ENUM_INVALID = "enum_invalid"
 MANUAL_REVIEW_REASON_SYNC_ERROR = "sync_error"
+MANUAL_REVIEW_REASON_REMOTE_DELETE_FAILED = "remote_delete_failed"
 
 MEDIA_JOB_STATUS_PENDING = "PENDING"
 MEDIA_JOB_STATUS_DONE = "DONE"
@@ -242,6 +243,7 @@ MEDIA_FIELD_TYPES = {FIELD_TYPE_IMAGE, FIELD_TYPE_ATTACHMENT}
 DEFAULT_ENDPOINTS = {
     "get_token": "/cgi-bin/gettoken",
     "create_doc": "/cgi-bin/wedoc/create_doc",
+    "delete_doc": "/cgi-bin/wedoc/del_doc",
     "get_doc_base_info": "/cgi-bin/wedoc/get_doc_base_info",
     "get_sheet": "/cgi-bin/wedoc/smartsheet/get_sheet",
     "add_sheet": "/cgi-bin/wedoc/smartsheet/add_sheet",

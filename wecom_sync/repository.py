@@ -235,6 +235,18 @@ class Repository:
                 (a_table_id, b_record_key),
             ).fetchone()
 
+    def get_sync_mapping_by_b_key_any(self, *, b_record_key: str) -> sqlite3.Row | None:
+        with self.db.connect() as connection:
+            return connection.execute(
+                """
+                SELECT * FROM sync_mapping
+                WHERE b_record_key = ?
+                ORDER BY id ASC
+                LIMIT 1
+                """,
+                (b_record_key,),
+            ).fetchone()
+
     def list_sync_mappings(self, *, a_table_id: int) -> list[sqlite3.Row]:
         with self.db.connect() as connection:
             rows = connection.execute(
@@ -350,16 +362,73 @@ class Repository:
         payload: dict[str, Any],
     ) -> None:
         timestamp = now_iso()
+        payload_json = json_dumps(payload)
         with self.db.connect() as connection:
+            existing = connection.execute(
+                """
+                SELECT id
+                FROM manual_review_queue
+                WHERE reason = ?
+                  AND table_id IS ?
+                  AND payload_json = ?
+                  AND status = 'OPEN'
+                LIMIT 1
+                """,
+                (reason, table_id, payload_json),
+            ).fetchone()
+            if existing is not None:
+                connection.execute(
+                    """
+                    UPDATE manual_review_queue
+                    SET updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (timestamp, int(existing["id"])),
+                )
+                connection.commit()
+                return
             connection.execute(
                 """
                 INSERT INTO manual_review_queue (
                     reason, table_id, payload_json, status, created_at, updated_at
                 ) VALUES (?, ?, ?, 'OPEN', ?, ?)
                 """,
-                (reason, table_id, json_dumps(payload), timestamp, timestamp),
+                (reason, table_id, payload_json, timestamp, timestamp),
             )
             connection.commit()
+
+    def deduplicate_open_manual_reviews(self) -> int:
+        with self.db.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT MIN(id) AS keep_id, reason, table_id, payload_json, COUNT(*) AS duplicate_count
+                FROM manual_review_queue
+                WHERE status = 'OPEN'
+                GROUP BY reason, table_id, payload_json
+                HAVING COUNT(*) > 1
+                """
+            ).fetchall()
+            deleted = 0
+            for row in rows:
+                cursor = connection.execute(
+                    """
+                    DELETE FROM manual_review_queue
+                    WHERE status = 'OPEN'
+                      AND reason = ?
+                      AND table_id IS ?
+                      AND payload_json = ?
+                      AND id <> ?
+                    """,
+                    (
+                        row["reason"],
+                        row["table_id"],
+                        row["payload_json"],
+                        int(row["keep_id"]),
+                    ),
+                )
+                deleted += int(cursor.rowcount or 0)
+            connection.commit()
+        return deleted
 
     def list_open_manual_reviews(self) -> list[sqlite3.Row]:
         with self.db.connect() as connection:
@@ -369,6 +438,26 @@ class Repository:
                 WHERE status = 'OPEN'
                 ORDER BY id DESC
                 """
+            ).fetchall()
+        return list(rows)
+
+    def list_open_manual_reviews_by_reason(
+        self,
+        *,
+        reason: str,
+        table_id: int | None = None,
+    ) -> list[sqlite3.Row]:
+        with self.db.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM manual_review_queue
+                WHERE status = 'OPEN'
+                  AND reason = ?
+                  AND table_id IS ?
+                ORDER BY id DESC
+                """,
+                (reason, table_id),
             ).fetchall()
         return list(rows)
 
@@ -420,6 +509,25 @@ class Repository:
             )
             connection.commit()
         return self.get_manual_review_by_id(review_id)
+
+    def update_manual_review_statuses(self, review_ids: list[int], *, status: str) -> int:
+        safe_ids = sorted({int(review_id) for review_id in review_ids if int(review_id) > 0})
+        if not safe_ids:
+            return 0
+        placeholders = ",".join("?" for _ in safe_ids)
+        params: list[Any] = [status, now_iso(), *safe_ids]
+        with self.db.connect() as connection:
+            cursor = connection.execute(
+                f"""
+                UPDATE manual_review_queue
+                SET status = ?, updated_at = ?
+                WHERE status = 'OPEN'
+                  AND id IN ({placeholders})
+                """,
+                params,
+            )
+            connection.commit()
+        return int(cursor.rowcount or 0)
 
     def delete_manual_reviews(self, review_ids: list[int]) -> int:
         safe_ids = sorted({int(review_id) for review_id in review_ids if int(review_id) > 0})

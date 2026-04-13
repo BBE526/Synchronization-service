@@ -177,6 +177,9 @@ class WeComClient:
             payload["fatherid"] = fatherid
         return self._post_json("create_doc", payload)
 
+    def delete_doc(self, *, docid: str) -> dict[str, Any]:
+        return self._post_json("delete_doc", {"docid": docid})
+
     def get_doc_base_info(self, *, docid: str) -> dict[str, Any]:
         return self._post_json("get_doc_base_info", {"docid": docid})
 

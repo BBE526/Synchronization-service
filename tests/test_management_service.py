@@ -20,6 +20,9 @@ from wecom_sync.constants import (
     FIELD_TYPE_CREATED_TIME,
     FIELD_TYPE_CREATED_USER,
     FIELD_TYPE_IMAGE,
+    MANUAL_REVIEW_REASON_REMOTE_DELETE_FAILED,
+    DESCRIPTION_TITLE,
+    TOPIC_TITLE,
     STATUS_TITLE,
     STATUS_ACTIVE,
     STATUS_CREATED_DISABLED,
@@ -28,6 +31,7 @@ from wecom_sync.constants import (
 from wecom_sync.db import Database
 from wecom_sync.repository import Repository
 from wecom_sync.services import BTableConflictError, ManagementService
+from wecom_sync.wecom_client import WeComApiError
 
 
 class FakeCreateClient:
@@ -35,6 +39,8 @@ class FakeCreateClient:
         self.created_docs: list[str] = []
         self.docs: dict[str, dict[str, object]] = {}
         self.records: dict[tuple[str, str], list[dict[str, object]]] = {}
+        self.deleted_docs: list[str] = []
+        self.delete_doc_error: str | None = None
 
     def create_doc(self, *, title: str, doc_type: int, spaceid: str = "", fatherid: str = "") -> dict[str, str]:
         docid = f"doc_{len(self.created_docs) + 1}"
@@ -98,6 +104,16 @@ class FakeCreateClient:
             for record in self.records.get((docid, sheet_id), [])
             if str(record.get("record_id")) not in keep_ids
         ]
+        return {"errcode": 0}
+
+    def delete_doc(self, *, docid: str) -> dict[str, int]:
+        if self.delete_doc_error:
+            raise WeComApiError(self.delete_doc_error)
+        self.deleted_docs.append(docid)
+        self.docs.pop(docid, None)
+        stale_keys = [key for key in self.records if key[0] == docid]
+        for key in stale_keys:
+            self.records.pop(key, None)
         return {"errcode": 0}
 
 
@@ -243,19 +259,26 @@ class ManagementServiceTests(unittest.TestCase):
         today = datetime.now().strftime("%Y-%m-%d 09:30")
         self.client.docs["doc_alpha"] = {
             "sheet_id": "sheet_alpha",
-            "fields": [{"field_id": "a_status", "title": STATUS_TITLE, "field_type": "FIELD_TYPE_SINGLE_SELECT"}],
+            "fields": [
+                {"field_id": "a_status", "title": STATUS_TITLE, "field_type": "FIELD_TYPE_SINGLE_SELECT"},
+                {"field_id": "a_desc", "title": DESCRIPTION_TITLE, "field_type": "FIELD_TYPE_TEXT"},
+            ],
         }
         self.client.docs["doc_beta"] = {
             "sheet_id": "sheet_beta",
-            "fields": [{"field_id": "b_status", "title": STATUS_TITLE, "field_type": "FIELD_TYPE_SINGLE_SELECT"}],
+            "fields": [
+                {"field_id": "b_status", "title": STATUS_TITLE, "field_type": "FIELD_TYPE_SINGLE_SELECT"},
+                {"field_id": "b_desc", "title": DESCRIPTION_TITLE, "field_type": "FIELD_TYPE_TEXT"},
+            ],
         }
         self.client.records[("doc_alpha", "sheet_alpha")] = [
-            {"record_id": "a1", "values": {"a_status": ""}},
-            {"record_id": "a2", "values": {"a_status": DEFAULT_STATUS_TEXT}},
-            {"record_id": "a3", "values": {"a_status": "已开发/待测试"}},
+            {"record_id": "a1", "values": {"a_status": "", "a_desc": "需要处理"}},
+            {"record_id": "a2", "values": {"a_status": DEFAULT_STATUS_TEXT, "a_desc": "仍未处理"}},
+            {"record_id": "a3", "values": {"a_status": DEFAULT_STATUS_TEXT, "a_desc": ""}},
+            {"record_id": "a4", "values": {"a_status": "已开发/待测试", "a_desc": "已进入流程"}},
         ]
         self.client.records[("doc_beta", "sheet_beta")] = [
-            {"record_id": "b1", "values": {"b_status": "已验证/已解决"}},
+            {"record_id": "b1", "values": {"b_status": "已验证/已解决", "b_desc": "已完成"}},
         ]
         self.client.docs["b_doc"] = {
             "sheet_id": "b_sheet",
@@ -263,12 +286,14 @@ class ManagementServiceTests(unittest.TestCase):
                 {"field_id": "f_topic", "title": "\u4e3b\u9898", "field_type": "FIELD_TYPE_SINGLE_SELECT"},
                 {"field_id": "f_status", "title": "\u72b6\u6001", "field_type": "FIELD_TYPE_SINGLE_SELECT"},
                 {"field_id": "f_time", "title": "\u53cd\u9988\u65e5\u671f", "field_type": "FIELD_TYPE_DATE_TIME"},
+                {"field_id": "f_desc", "title": DESCRIPTION_TITLE, "field_type": "FIELD_TYPE_TEXT"},
             ],
         }
         self.client.records[("b_doc", "b_sheet")] = [
-            {"record_id": "r1", "values": {"f_topic": "BUG", "f_status": "\u5df2\u8bb0\u5f55/\u5f85\u89c4\u5212", "f_time": today}},
-            {"record_id": "r2", "values": {"f_topic": "\u9700\u6c42", "f_status": "\u5df2\u5f00\u53d1/\u5f85\u6d4b\u8bd5", "f_time": today}},
-            {"record_id": "r3", "values": {"f_topic": "\u5176\u4ed6", "f_status": "\u5df2\u9a8c\u8bc1/\u5df2\u89e3\u51b3", "f_time": today}},
+            {"record_id": "r1", "values": {"f_topic": "BUG", "f_status": "\u5df2\u8bb0\u5f55/\u5f85\u89c4\u5212", "f_time": today, "f_desc": "有效 BUG"}},
+            {"record_id": "r2", "values": {"f_topic": "\u9700\u6c42", "f_status": "\u5df2\u5f00\u53d1/\u5f85\u6d4b\u8bd5", "f_time": today, "f_desc": "有效需求"}},
+            {"record_id": "r3", "values": {"f_topic": "\u5176\u4ed6", "f_status": "\u5df2\u9a8c\u8bc1/\u5df2\u89e3\u51b3", "f_time": today, "f_desc": "有效其他"}},
+            {"record_id": "r4", "values": {"f_topic": "BUG", "f_status": "\u5df2\u8bb0\u5f55/\u5f85\u89c4\u5212", "f_time": today, "f_desc": ""}},
         ]
 
         summary = service.get_dashboard_summary()
@@ -295,5 +320,47 @@ class ManagementServiceTests(unittest.TestCase):
         result = self.service.delete_a_table(int(row["id"]))
 
         self.assertTrue(result["deleted"])
+        self.assertTrue(result["deleted_local"])
+        self.assertFalse(result["deleted_remote"])
         self.assertEqual(result["company_name"], "Gamma")
         self.assertIsNone(self.repo.get_a_table_by_id(int(row["id"])))
+
+    def test_delete_a_table_with_remote_delete_success(self) -> None:
+        row = self.repo.create_managed_a_table(
+            company_name="Remote",
+            normalized_company_name="remote",
+            docid="doc_remote",
+            sheet_id="sheet_remote",
+            url="https://example.test/remote",
+            status=STATUS_ACTIVE,
+        )
+
+        result = self.service.delete_a_table(int(row["id"]), mode="local_and_remote")
+
+        self.assertTrue(result["deleted_local"])
+        self.assertTrue(result["deleted_remote"])
+        self.assertFalse(result["queued_for_manual_review"])
+        self.assertEqual(self.client.deleted_docs, ["doc_remote"])
+        self.assertEqual(self.repo.list_open_manual_reviews(), [])
+
+    def test_delete_a_table_with_remote_delete_failure_enqueues_manual_review(self) -> None:
+        row = self.repo.create_managed_a_table(
+            company_name="Fallback",
+            normalized_company_name="fallback",
+            docid="doc_fallback",
+            sheet_id="sheet_fallback",
+            url="https://example.test/fallback",
+            status=STATUS_ACTIVE,
+        )
+        self.client.delete_doc_error = "remote delete failed"
+
+        result = self.service.delete_a_table(int(row["id"]), mode="local_and_remote")
+        reviews = self.repo.list_open_manual_reviews()
+
+        self.assertTrue(result["deleted_local"])
+        self.assertFalse(result["deleted_remote"])
+        self.assertTrue(result["queued_for_manual_review"])
+        self.assertEqual(result["remote_error"], "remote delete failed")
+        self.assertIsNone(self.repo.get_a_table_by_id(int(row["id"])))
+        self.assertEqual(len(reviews), 1)
+        self.assertEqual(reviews[0]["reason"], MANUAL_REVIEW_REASON_REMOTE_DELETE_FAILED)

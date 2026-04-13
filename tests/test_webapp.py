@@ -39,8 +39,23 @@ class _FakeManagementService:
     def pause_sync(self, table_id: int) -> dict[str, object]:
         return {"id": table_id, "status": "PAUSED"}
 
-    def delete_a_table(self, table_id: int) -> dict[str, object]:
-        return {"id": table_id, "company_name": "Alpha", "deleted": True, "docid": "doc_a", "sheet_id": "sheet_a"}
+    def delete_a_table(self, table_id: int, *, mode: str = "local_only") -> dict[str, object]:
+        deleted_remote = mode == "local_and_remote"
+        payload: dict[str, object] = {
+            "id": table_id,
+            "company_name": "Alpha",
+            "deleted": True,
+            "deleted_local": True,
+            "deleted_remote": deleted_remote,
+            "docid": "doc_a",
+            "sheet_id": "sheet_a",
+            "queued_for_manual_review": False,
+        }
+        if mode == "local_and_remote":
+            payload["queued_for_manual_review"] = True
+            payload["deleted_remote"] = False
+            payload["remote_error"] = "remote delete failed"
+        return payload
 
     def get_dashboard_summary(self) -> dict[str, object]:
         return {
@@ -150,6 +165,10 @@ class WebAppTests(unittest.TestCase):
         with request.urlopen(f"{self.base_url}{path}", timeout=10) as response:
             return json.loads(response.read().decode("utf-8"))
 
+    def _get_text(self, path: str) -> str:
+        with request.urlopen(f"{self.base_url}{path}", timeout=10) as response:
+            return response.read().decode("utf-8")
+
     def _post_json(self, path: str, payload: dict[str, object]) -> dict[str, object]:
         req = request.Request(
             f"{self.base_url}{path}",
@@ -201,6 +220,16 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(page["items"][0]["id"], 9)
         self.assertEqual(ignored["status"], "IGNORED")
 
+    def test_root_html_contains_builder_status_and_delete_sheet(self) -> None:
+        html = self._get_text("/")
+
+        self.assertIn('id="aCreateStatus"', html)
+        self.assertIn('id="bCreateStatus"', html)
+        self.assertIn("confirmDeleteATable('local_only')", html)
+        self.assertIn("confirmDeleteATable('local_and_remote')", html)
+        self.assertNotIn(">01<", html)
+        self.assertNotIn("统一查看 B 表、A 表、未处理事项与手动操作。", html)
+
     def test_b_table_conflict_returns_confirmable_payload(self) -> None:
         self.server.shutdown()
         self.server.server_close()
@@ -233,7 +262,14 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(page["items"], [])
 
     def test_delete_a_table_endpoint(self) -> None:
-        deleted = self._post_json("/admin/a-tables/1/delete", {})
+        deleted = self._post_json("/admin/a-tables/1/delete", {"mode": "local_only"})
+        remote_failed = self._post_json("/admin/a-tables/1/delete", {"mode": "local_and_remote"})
 
         self.assertEqual(deleted["id"], 1)
         self.assertTrue(deleted["deleted"])
+        self.assertTrue(deleted["deleted_local"])
+        self.assertFalse(deleted["deleted_remote"])
+        self.assertEqual(remote_failed["id"], 1)
+        self.assertFalse(remote_failed["deleted_remote"])
+        self.assertTrue(remote_failed["queued_for_manual_review"])
+        self.assertEqual(remote_failed["remote_error"], "remote delete failed")

@@ -75,8 +75,6 @@ HTML_HEAD = """<!doctype html>
       background:linear-gradient(180deg,rgba(244,247,254,.96),rgba(233,239,252,.92));color:var(--accent);
       box-shadow:inset 0 0 0 1px rgba(96,126,219,.12)
     }
-    .nav-icon{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;background:rgba(240,244,250,.92);font-size:.92rem;font-weight:700}
-    .side-footer{padding:14px;border-radius:18px;background:rgba(247,249,253,.78);border:1px solid rgba(116,128,160,.10);color:var(--muted);font-size:.84rem;line-height:1.7}
     .main{min-width:0;display:grid;grid-template-rows:auto 1fr}
     .topbar{position:sticky;top:0;z-index:20;padding:18px 22px 0}
     .topbar-inner{
@@ -109,6 +107,10 @@ HTML_HEAD = """<!doctype html>
     .board-grid{padding:0 24px 24px;display:grid;grid-template-columns:minmax(320px,1.1fr) minmax(320px,.9fr);gap:18px}
     .sub-panel,.form-panel,.b-summary{padding:20px;border-radius:24px;display:grid;gap:16px;border:1px solid var(--line)}
     .distribution-list,.meta-list,.section,.field,.company-cell,.mono,.queue-shell{display:grid;gap:12px}
+    .form-status{min-height:24px;padding:0 2px;color:var(--soft);font-size:.84rem;line-height:1.5}
+    .form-status.busy{color:color-mix(in oklab,var(--accent) 70%,black 30%)}
+    .form-status.success{color:color-mix(in oklab,var(--success) 74%,black 26%)}
+    .form-status.error{color:color-mix(in oklab,var(--danger) 72%,black 28%)}
     .bar{height:10px;border-radius:999px;background:rgba(234,239,248,.94);overflow:hidden}.bar>span{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,rgba(97,126,221,.86),rgba(117,151,246,.92))}
     label{color:var(--muted);font-size:.92rem;font-weight:600}
     input,select{
@@ -140,11 +142,18 @@ HTML_HEAD = """<!doctype html>
     .empty-state{padding:32px 20px;text-align:center;color:var(--muted);border:1px dashed rgba(116,128,160,.20);border-radius:22px;background:rgba(248,250,253,.72)}
     .toast-wrap{position:fixed;right:22px;bottom:22px;z-index:60;display:grid;gap:10px;max-width:min(420px,calc(100vw - 32px))}
     .toast{padding:14px 16px;border-radius:18px;border:1px solid transparent;background:rgba(32,42,62,.94);color:white;box-shadow:var(--shadow-strong);display:grid;gap:4px}
-    .toast.success{background:color-mix(in oklab,var(--success) 62%,black 38%)} .toast.error{background:color-mix(in oklab,var(--danger) 64%,black 36%)} .toast.info{background:color-mix(in oklab,var(--accent) 62%,black 38%)}
+    .toast.success{background:color-mix(in oklab,var(--success) 62%,black 38%)} .toast.error{background:color-mix(in oklab,var(--danger) 64%,black 36%)} .toast.info{background:color-mix(in oklab,var(--accent) 62%,black 38%)} .toast.warning{background:color-mix(in oklab,var(--warning) 62%,black 38%)}
     .toast strong{font-size:.92rem}
+    .action-sheet-backdrop{position:fixed;inset:0;display:none;place-items:end center;padding:18px;background:rgba(25,32,48,.18);backdrop-filter:blur(10px);z-index:55}
+    .action-sheet-backdrop.open{display:grid}
+    .action-sheet{width:min(520px,100%);padding:18px;border-radius:28px;background:linear-gradient(180deg,rgba(255,255,255,.96),rgba(247,250,254,.94));border:1px solid rgba(255,255,255,.78);box-shadow:var(--shadow-strong);display:grid;gap:16px}
+    .action-sheet-copy{display:grid;gap:8px}
+    .action-sheet-actions{display:grid;gap:12px}
+    .action-sheet-actions button{justify-content:center}
+    .action-sheet-note{padding:14px 16px;border-radius:18px;background:rgba(247,249,253,.88);border:1px solid var(--line);color:var(--muted);font-size:.85rem;line-height:1.65}
     @media (max-width:1100px){
       .app-shell{grid-template-columns:1fr}.sidebar{position:relative;height:auto;border-right:0;border-bottom:1px solid rgba(116,128,160,.10)}
-      .side-nav{grid-template-columns:repeat(4,minmax(0,1fr))}.nav-button{justify-content:center;padding:12px 10px}.nav-button span:last-child{display:none}.board-grid{grid-template-columns:1fr}
+      .side-nav{grid-template-columns:repeat(4,minmax(0,1fr))}.nav-button{justify-content:center;padding:12px 10px;font-size:.88rem}.board-grid{grid-template-columns:1fr}
     }
     @media (max-width:760px){
       .topbar{padding:14px 14px 0}.content{padding:16px 14px 24px}.panel-head,.metric-grid,.builder-grid,.board-shell,.queue-shell{padding-left:16px;padding-right:16px}.queue-toolbar{padding:0 16px}
@@ -171,13 +180,11 @@ HTML_BODY = """<body>
       </div>
 
       <nav class="side-nav">
-        <button class="nav-button active" data-tab="dashboard" onclick="switchTab('dashboard')"><span class="nav-icon">01</span><span>\u6570\u636e\u770b\u677f</span></button>
-        <button class="nav-button" data-tab="builder" onclick="switchTab('builder')"><span class="nav-icon">02</span><span>\u65b0\u5efa\u4f01\u4e1a\u8868\u683c</span></button>
-        <button class="nav-button" data-tab="tables" onclick="switchTab('tables')"><span class="nav-icon">03</span><span>\u5ba2\u6237\u8868\u770b\u677f</span></button>
-        <button class="nav-button" data-tab="queue" onclick="switchTab('queue')"><span class="nav-icon">04</span><span>\u4eba\u5de5\u5904\u7406\u961f\u5217</span></button>
+        <button class="nav-button active" data-tab="dashboard" onclick="switchTab('dashboard')">\u6570\u636e\u770b\u677f</button>
+        <button class="nav-button" data-tab="builder" onclick="switchTab('builder')">\u65b0\u5efa\u4f01\u4e1a\u8868\u683c</button>
+        <button class="nav-button" data-tab="tables" onclick="switchTab('tables')">\u5ba2\u6237\u8868\u770b\u677f</button>
+        <button class="nav-button" data-tab="queue" onclick="switchTab('queue')">\u4eba\u5de5\u5904\u7406\u961f\u5217</button>
       </nav>
-
-      <div class="side-footer">\u7edf\u4e00\u67e5\u770b B \u8868\u3001A \u8868\u3001\u672a\u5904\u7406\u4e8b\u9879\u4e0e\u624b\u52a8\u64cd\u4f5c\u3002</div>
     </aside>
 
     <div class="main">
@@ -196,7 +203,7 @@ HTML_BODY = """<body>
           <div class="panel-head">
             <p class="eyebrow">Data Board</p>
             <h2>\u6570\u636e\u770b\u677f</h2>
-            <p>\u6c47\u603b A \u8868\u6570\u91cf\u3001\u4eca\u65e5\u65b0\u589e\u53cd\u9988\u7c7b\u578b\u3001\u4ee5\u53ca\u672a\u5904\u7406\u603b\u91cf\u3002</p>
+            <p>\u6c47\u603b A \u8868\u6570\u91cf\u3001\u5f53\u524d B \u8868\u4eca\u65e5\u65b0\u589e\u5206\u7c7b\uff0c\u4ee5\u53ca A \u8868\u672a\u5904\u7406\u603b\u91cf\u3002</p>
           </div>
           <div id="dashboardMetrics" class="metric-grid"></div>
           <div class="board-grid">
@@ -230,12 +237,14 @@ HTML_BODY = """<body>
             <article class="form-panel">
               <div><p class="eyebrow">Create A</p><h3>\u65b0\u5efa A \u8868</h3></div>
               <div class="field"><label for="companyName">\u4f01\u4e1a\u540d\u79f0</label><input id="companyName" placeholder="\u8f93\u5165\u4f01\u4e1a\u540d\u79f0\u540e\u65b0\u5efa A \u8868" /></div>
-              <div class="button-row"><button onclick="createATable()">\u65b0\u5efa A \u8868</button></div>
+              <div id="aCreateStatus" class="form-status"></div>
+              <div class="button-row"><button id="createAButton" onclick="createATable()">\u65b0\u5efa A \u8868</button></div>
             </article>
             <article class="form-panel">
               <div><p class="eyebrow">Create B</p><h3>\u65b0\u5efa B \u8868</h3></div>
               <div class="field"><label for="bTableName">B \u8868\u540d\u79f0</label><input id="bTableName" value="\u603b\u8868B" placeholder="\u8f93\u5165 B \u8868\u540d\u79f0" /></div>
-              <div class="button-row"><button onclick="createBTable()">\u65b0\u5efa B \u8868</button></div>
+              <div id="bCreateStatus" class="form-status"></div>
+              <div class="button-row"><button id="createBButton" onclick="createBTable()">\u65b0\u5efa B \u8868</button></div>
             </article>
           </div>
         </section>
@@ -278,10 +287,25 @@ HTML_BODY = """<body>
       </main>
     </div>
   </div>
+  <div id="deleteSheet" class="action-sheet-backdrop" onclick="closeDeleteSheet(event)">
+    <section class="action-sheet" role="dialog" aria-modal="true" aria-labelledby="deleteSheetTitle">
+      <div class="action-sheet-copy">
+        <p class="eyebrow">Delete A Table</p>
+        <h3 id="deleteSheetTitle">\u5220\u9664 A \u8868</h3>
+        <p id="deleteSheetDesc">\u8bf7\u9009\u62e9\u9700\u8981\u6267\u884c\u7684\u5220\u9664\u65b9\u5f0f\u3002</p>
+      </div>
+      <div class="action-sheet-note">\u4ec5\u5220\u9664\u5173\u8054\u5173\u7cfb\u4f1a\u4fdd\u7559\u8fdc\u7aef A \u8868\u6587\u6863\uff1b\u8fde\u8fdc\u7aef\u4e00\u8d77\u5220\u9664\u65f6\uff0c\u5982\u679c\u4e0a\u6e38\u5220\u9664\u5931\u8d25\uff0c\u672c\u5730\u4ecd\u4f1a\u79fb\u9664\u5173\u8054\uff0c\u5e76\u8fdb\u5165\u4eba\u5de5\u5904\u7406\u961f\u5217\u3002</div>
+      <div class="action-sheet-actions">
+        <button class="secondary" onclick="confirmDeleteATable('local_only')">\u4ec5\u5220\u9664\u5173\u8054\u5173\u7cfb</button>
+        <button class="stop" onclick="confirmDeleteATable('local_and_remote')">\u5220\u9664\u5173\u8054\u5173\u7cfb\u5e76\u5220\u9664\u8fdc\u7aef A \u8868</button>
+        <button class="ghost" onclick="closeDeleteSheet()">\u53d6\u6d88</button>
+      </div>
+    </section>
+  </div>
   <div id="toastWrap" class="toast-wrap"></div>
 """
 HTML_SCRIPT = """<script>
-  const appState = { activeTab: "dashboard", aTables: [], dashboard: null, bInfo: null, reviewPage: 1, reviewLimit: 100, reviewTotal: 0, reviewItems: [], expandedTableId: null };
+  const appState = { activeTab: "dashboard", aTables: [], dashboard: null, bInfo: null, reviewPage: 1, reviewLimit: 100, reviewTotal: 0, reviewItems: [], expandedTableId: null, createABusy: false, createBBusy: false, deleteTarget: null };
 
   async function request(url, options = {}) {
     const response = await fetch(url, { headers: { "Content-Type": "application/json" }, ...options });
@@ -325,17 +349,49 @@ HTML_SCRIPT = """<script>
   }
 
   function percentage(part, total) { return !total ? "0%" : `${Math.round((part / total) * 100)}%`; }
-  function reasonLabel(reason) { return ({ mapping_missing: "\\u6620\\u5c04\\u7f3a\\u5931", enum_invalid: "\\u679a\\u4e3e\\u5f02\\u5e38", sync_error: "\\u540c\\u6b65\\u9519\\u8bef" }[reason]) || reason || "\\u5f85\\u5904\\u7406"; }
+  function reasonLabel(reason) { return ({ mapping_missing: "\\u6620\\u5c04\\u7f3a\\u5931", enum_invalid: "\\u679a\\u4e3e\\u5f02\\u5e38", sync_error: "\\u540c\\u6b65\\u9519\\u8bef", remote_delete_failed: "\\u8fdc\\u7aef A \\u8868\\u5220\\u9664\\u5931\\u8d25" }[reason]) || reason || "\\u5f85\\u5904\\u7406"; }
   function formatPayload(value) { try { return JSON.stringify(JSON.parse(value || "{}"), null, 2); } catch (error) { return String(value || ""); } }
+
+  function setBuilderBusy(kind, busy, message = "", tone = "busy") {
+    const input = document.getElementById(kind === "a" ? "companyName" : "bTableName");
+    const button = document.getElementById(kind === "a" ? "createAButton" : "createBButton");
+    const status = document.getElementById(kind === "a" ? "aCreateStatus" : "bCreateStatus");
+    if (!input || !button || !status) return;
+    button.disabled = busy;
+    input.disabled = busy;
+    button.textContent = busy ? "\\u521b\\u5efa\\u4e2d..." : kind === "a" ? "\\u65b0\\u5efa A \\u8868" : "\\u65b0\\u5efa B \\u8868";
+    status.className = message ? `form-status ${tone}` : "form-status";
+    status.textContent = message;
+    if (kind === "a") appState.createABusy = busy;
+    if (kind === "b") appState.createBBusy = busy;
+  }
+
+  function closeDeleteSheet(event) {
+    if (event && event.target && event.target.id !== "deleteSheet") return;
+    appState.deleteTarget = null;
+    document.getElementById("deleteSheet").classList.remove("open");
+  }
+
+  function openDeleteSheet(id) {
+    const item = appState.aTables.find((current) => Number(current.id) === Number(id));
+    if (!item) {
+      showToast("\\u65e0\\u6cd5\\u5220\\u9664", "\\u6ca1\\u6709\\u627e\\u5230\\u5bf9\\u5e94\u7684 A \u8868\u8bb0\u5f55", "error");
+      return;
+    }
+    appState.deleteTarget = item;
+    document.getElementById("deleteSheetTitle").textContent = `\\u5220\\u9664 ${item.company_name}`;
+    document.getElementById("deleteSheetDesc").textContent = `\\u8bf7\u9009\u62e9 ${item.company_name} \u7684\\u5220\\u9664\\u65b9\\u5f0f\u3002`;
+    document.getElementById("deleteSheet").classList.add("open");
+  }
 
   function renderDashboard() {
     const data = appState.dashboard || { a_table_count: 0, today_requirement_count: 0, today_bug_count: 0, today_other_count: 0, open_feedback_count: 0, active_a_table_count: 0, paused_a_table_count: 0, pending_a_table_count: 0, b_table_available: false };
     const cards = [
       { label: "\\u4f01\\u4e1a A \\u8868\\u603b\\u6570", value: data.a_table_count, foot: "\\u5f53\\u524d\\u7eb3\\u7ba1\\u7684 A \\u8868", icon: "A" },
-      { label: "\\u4eca\\u65e5\\u65b0\\u589e\\u9700\\u6c42", value: data.today_requirement_count, foot: "\\u6309 B \\u8868\\u53cd\\u9988\\u65f6\\u95f4\\u7edf\\u8ba1", icon: "\\u9700" },
-      { label: "\\u4eca\\u65e5\\u65b0\\u589e BUG", value: data.today_bug_count, foot: "\\u4eca\\u65e5 BUG \\u6761\\u6570", icon: "B" },
-      { label: "\\u4eca\\u65e5\\u65b0\\u589e\\u5176\\u4ed6", value: data.today_other_count, foot: "\\u4eca\\u65e5\\u5176\\u4ed6\\u53cd\\u9988", icon: "\\u5176" },
-      { label: "\\u672a\\u5904\\u7406\\u53cd\\u9988", value: data.open_feedback_count, foot: "\\u6240\\u6709 A \\u8868\\u8fdb\\u884c\\u4e2d\\u9879", icon: "\\u5904" },
+      { label: "\\u4eca\\u65e5\\u65b0\\u589e\\u9700\\u6c42", value: data.today_requirement_count, foot: "\\u6309\\u5f53\\u524d B \\u8868\\u4eca\\u65e5\\u4e14\\u63cf\\u8ff0\\u975e\\u7a7a\\u7edf\\u8ba1", icon: "\\u9700" },
+      { label: "\\u4eca\\u65e5\\u65b0\\u589e BUG", value: data.today_bug_count, foot: "\\u6309\\u5f53\\u524d B \\u8868\\u4eca\\u65e5\\u4e14\\u63cf\\u8ff0\\u975e\\u7a7a\\u7edf\\u8ba1", icon: "B" },
+      { label: "\\u4eca\\u65e5\\u65b0\\u589e\\u5176\\u4ed6", value: data.today_other_count, foot: "\\u6309\\u5f53\\u524d B \\u8868\\u4eca\\u65e5\\u4e14\\u63cf\\u8ff0\\u975e\\u7a7a\\u7edf\\u8ba1", icon: "\\u5176" },
+      { label: "\\u672a\\u5904\\u7406\\u53cd\\u9988", value: data.open_feedback_count, foot: "A \\u8868\\u72b6\\u6001\\u4e3a\\u7a7a/\\u672a\\u5904\\u7406\\u4e14\\u63cf\\u8ff0\\u975e\\u7a7a", icon: "\\u5904" },
     ];
     document.getElementById("dashboardMetrics").innerHTML = cards.map((item) => `<article class="metric-card"><div class="metric-top"><div><div class="metric-label">${item.label}</div><div class="metric-value">${item.value}</div></div><div class="metric-icon">${item.icon}</div></div><div class="metric-foot"><span>${item.foot}</span></div></article>`).join("");
     const total = Number(data.a_table_count || 0);
@@ -407,39 +463,51 @@ HTML_SCRIPT = """<script>
     const input = document.getElementById("companyName");
     const companyName = input.value.trim();
     if (!companyName) { showToast("\\u65e0\\u6cd5\\u521b\\u5efa", "\\u8bf7\u5148\u8f93\u5165\u4f01\u4e1a\u540d\u79f0", "error"); return; }
+    setBuilderBusy("a", true, "\\u6b63\\u5728\\u521b\\u5efa A \\u8868\\uff0c\\u8bf7\\u7a0d\\u5019...", "busy");
     try {
       const result = await request("/admin/a-tables/create", { method: "POST", body: JSON.stringify({ company_name: companyName }) });
       input.value = "";
+      setBuilderBusy("a", false, result.created ? "A \\u8868\\u5df2\\u521b\\u5efa\\u5e76\\u52a0\\u5165\\u7ba1\\u7406\\u5217\\u8868" : "\\u5df2\\u8fd4\\u56de\\u73b0\\u6709 A \\u8868", result.created ? "success" : "busy");
       showToast(result.created ? "\\u521b\\u5efa\\u6210\\u529f" : "\\u5df2\\u5b58\\u5728", result.created ? `A表已创建：${result.company_name}` : `已返回现有 A 表：${result.company_name}`, result.created ? "success" : "info");
       await Promise.all([loadDashboard(), loadTableBoard()]);
-    } catch (error) { showToast("\\u521b\\u5efa A \\u8868\\u5931\\u8d25", error.message, "error"); }
+    } catch (error) {
+      setBuilderBusy("a", false, error.message, "error");
+      showToast("\\u521b\\u5efa A \\u8868\\u5931\\u8d25", error.message, "error");
+    }
   }
 
   async function createBTable() {
     const title = document.getElementById("bTableName").value.trim();
+    setBuilderBusy("b", true, "\\u6b63\\u5728\\u521b\\u5efa B \\u8868\\uff0c\\u8bf7\\u7a0d\\u5019...", "busy");
     try {
       const result = await request("/admin/b-table/create", { method: "POST", body: JSON.stringify({ title }) });
+      setBuilderBusy("b", false, "B \\u8868\\u5df2\\u521b\\u5efa\\u5e76\\u8bbe\\u4e3a\\u5f53\\u524d\\u751f\\u6548\\u76ee\\u6807", "success");
       showToast("\\u521b\\u5efa B \\u8868\\u6210\\u529f", `docid: ${result.docid}`, "success");
       await Promise.all([loadDashboard(), loadTableBoard()]);
     } catch (error) {
       if (error.status === 409 && error.payload && error.payload.conflict) {
         const current = error.payload.conflict;
         const currentName = current.title || current.docid || "当前 B 表";
+        setBuilderBusy("b", false, `\\u5f53\\u524d\\u5df2\\u6709 B \\u8868\\uff1a${currentName}`, "busy");
         const ok = window.confirm(`当前已经存在 B 表：${currentName}\n继续创建后，系统会切换为新建的 B 表作为唯一生效目标。\n是否继续使用新建的 B 表？`);
         if (!ok) {
           showToast("\\u5df2\\u53d6\\u6d88\\u521b\\u5efa", `继续使用当前 B 表：${currentName}`, "info");
           return;
         }
+        setBuilderBusy("b", true, "\\u6b63\\u5728\\u521b\\u5efa\\u5e76\\u5207\\u6362\\u5230\\u65b0 B \\u8868...", "busy");
         try {
           const replaced = await request("/admin/b-table/create", { method: "POST", body: JSON.stringify({ title, replace_existing: true }) });
+          setBuilderBusy("b", false, "B \\u8868\\u5df2\\u5207\\u6362\\u4e3a\\u65b0\\u521b\\u5efa\\u7684\\u7248\\u672c", "success");
           showToast("\\u5df2\\u5207\\u6362 B \\u8868", `当前生效 B 表已切换为 ${replaced.title || replaced.docid}`, "success");
           await Promise.all([loadDashboard(), loadTableBoard()]);
           return;
         } catch (replaceError) {
+          setBuilderBusy("b", false, replaceError.message, "error");
           showToast("\\u5207\\u6362 B \\u8868\\u5931\\u8d25", replaceError.message, "error");
           return;
         }
       }
+      setBuilderBusy("b", false, error.message, "error");
       showToast("\\u521b\\u5efa B \\u8868\\u5931\\u8d25", error.message, "error");
     }
   }
@@ -453,14 +521,24 @@ HTML_SCRIPT = """<script>
   }
 
   async function deleteATable(id) {
-    const item = appState.aTables.find((current) => Number(current.id) === Number(id));
-    const companyName = item ? String(item.company_name) : `A表 #${id}`;
-    const ok = window.confirm(`确定删除 ${companyName} 的本地管理记录吗？\\n这不会删除远端文档，但会移除本地同步配置。`);
-    if (!ok) return;
+    openDeleteSheet(id);
+  }
+
+  async function confirmDeleteATable(mode) {
+    const item = appState.deleteTarget;
+    if (!item) return;
+    closeDeleteSheet();
+    const companyName = String(item.company_name || `A表 #${item.id}`);
     try {
-      await request(`/admin/a-tables/${id}/delete`, { method: "POST", body: "{}" });
-      if (appState.expandedTableId === id) appState.expandedTableId = null;
-      showToast("\\u5220\\u9664\\u6210\\u529f", `${companyName} 已从本地管理列表移除`, "info");
+      const result = await request(`/admin/a-tables/${item.id}/delete`, { method: "POST", body: JSON.stringify({ mode }) });
+      if (appState.expandedTableId === item.id) appState.expandedTableId = null;
+      if (result.deleted_remote) {
+        showToast("\\u5220\\u9664\\u6210\\u529f", `${companyName} 的关联关系和远端 A 表均已删除`, "success");
+      } else if (result.remote_error) {
+        showToast("\\u672c\\u5730\\u5173\\u8054\\u5df2\\u5220\\u9664", `${companyName} 的远端 A 表删除失败，已加入人工处理队列`, "warning");
+      } else {
+        showToast("\\u5220\\u9664\\u6210\\u529f", `${companyName} 已从本地管理列表移除`, "info");
+      }
       await Promise.all([loadDashboard(), loadTableBoard(), loadReviewQueue()]);
     } catch (error) {
       showToast("\\u5220\\u9664\\u5931\\u8d25", error.message, "error");
@@ -635,7 +713,12 @@ def create_server(
 
                 delete_match = re.fullmatch(r"/admin/a-tables/(\d+)/delete", path)
                 if delete_match:
-                    self._send_json(management_service.delete_a_table(int(delete_match.group(1))))
+                    self._send_json(
+                        management_service.delete_a_table(
+                            int(delete_match.group(1)),
+                            mode=str(body.get("mode") or "local_only"),
+                        )
+                    )
                     return
 
                 ignore_match = re.fullmatch(r"/admin/manual-reviews/(\d+)/ignore", path)

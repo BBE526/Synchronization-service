@@ -27,6 +27,7 @@ from wecom_sync.constants import (
 )
 from wecom_sync.db import Database
 from wecom_sync.repository import Repository
+from wecom_sync.utils import json_dumps, now_iso
 from wecom_sync.services import ManagementService, SyncService
 
 
@@ -260,6 +261,153 @@ class SyncServiceTests(unittest.TestCase):
         self.assertEqual(a_record["values"][self.a_field_ids[JLC_REPLY_TITLE]][0]["text"], "B侧已回复")
         self.assertEqual(a_record["values"][self.a_field_ids[ONES_TITLE]][0]["text"], "ONES-2")
         self.assertIn(self.a_field_ids[REPLY_SCREENSHOT_TITLE], a_record["values"])
+
+    def test_b_to_a_ignores_records_owned_by_other_a_tables(self) -> None:
+        self.client.records[("b_doc", "b_sheet")] = [
+            {
+                "record_id": "b_foreign_1",
+                "updated_time": 6000,
+                "values": {
+                    self.b_field_ids["_sync_a_instance_key"]: [{"type": "text", "text": "999"}],
+                    self.b_field_ids["_sync_a_record_key"]: [{"type": "text", "text": "a_foreign"}],
+                    self.b_field_ids[STATUS_TITLE]: "已开发/待测试",
+                },
+            }
+        ]
+
+        self.sync_service.sync_table(int(self.a_table["id"]))
+
+        self.assertEqual(self.repo.list_open_manual_reviews(), [])
+
+    def test_mapping_missing_manual_review_is_deduplicated_and_flattens_record_key(self) -> None:
+        self.client.records[("b_doc", "b_sheet")] = [
+            {
+                "record_id": "b_missing_1",
+                "updated_time": 6100,
+                "values": {
+                    self.b_field_ids["_sync_a_instance_key"]: [{"type": "text", "text": str(self.a_table["id"])}],
+                    self.b_field_ids["_sync_a_record_key"]: [{"type": "text", "text": "a_missing_1"}],
+                    self.b_field_ids[STATUS_TITLE]: "已开发/待测试",
+                },
+            }
+        ]
+
+        self.sync_service.sync_table(int(self.a_table["id"]))
+        self.sync_service.sync_table(int(self.a_table["id"]))
+
+        reviews = self.repo.list_open_manual_reviews()
+        self.assertEqual(len(reviews), 1)
+        payload = json.loads(str(reviews[0]["payload_json"]))
+        self.assertEqual(payload["a_record_key"], "a_missing_1")
+        self.assertEqual(payload["b_record_key"], "b_missing_1")
+
+    def test_sync_table_deduplicates_existing_open_manual_reviews(self) -> None:
+        payload = {"a_record_key": "a_existing_1", "b_record_key": "b_existing_1"}
+        timestamp = now_iso()
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO manual_review_queue (
+                    reason, table_id, payload_json, status, created_at, updated_at
+                ) VALUES (?, ?, ?, 'OPEN', ?, ?)
+                """,
+                ("mapping_missing", int(self.a_table["id"]), json_dumps(payload), timestamp, timestamp),
+            )
+            connection.execute(
+                """
+                INSERT INTO manual_review_queue (
+                    reason, table_id, payload_json, status, created_at, updated_at
+                ) VALUES (?, ?, ?, 'OPEN', ?, ?)
+                """,
+                ("mapping_missing", int(self.a_table["id"]), json_dumps(payload), timestamp, timestamp),
+            )
+            connection.commit()
+
+        self.sync_service.sync_table(int(self.a_table["id"]))
+
+        reviews = self.repo.list_open_manual_reviews()
+        self.assertEqual(len(reviews), 1)
+
+    def test_sync_table_resolves_stale_foreign_mapping_missing_reviews(self) -> None:
+        timestamp = now_iso()
+        payload = {"a_record_key": "a_foreign_1", "b_record_key": "b_foreign_1"}
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO manual_review_queue (
+                    reason, table_id, payload_json, status, created_at, updated_at
+                ) VALUES (?, ?, ?, 'OPEN', ?, ?)
+                """,
+                ("mapping_missing", int(self.a_table["id"]), json_dumps(payload), timestamp, timestamp),
+            )
+            connection.commit()
+
+        self.client.records[("b_doc", "b_sheet")] = [
+            {
+                "record_id": "b_foreign_1",
+                "updated_time": 6200,
+                "values": {
+                    self.b_field_ids["_sync_a_instance_key"]: [{"type": "text", "text": "999"}],
+                    self.b_field_ids["_sync_a_record_key"]: [{"type": "text", "text": "a_foreign_1"}],
+                    self.b_field_ids[STATUS_TITLE]: "宸插紑鍙?寰呮祴璇?",
+                },
+            }
+        ]
+
+        self.sync_service.sync_table(int(self.a_table["id"]))
+
+        self.assertEqual(self.repo.list_open_manual_reviews(), [])
+
+    def test_sync_table_resolves_mapping_missing_after_mapping_is_restored(self) -> None:
+        timestamp = now_iso()
+        payload = {"a_record_key": "a_record_restored", "b_record_key": "b_record_restored"}
+        with self.db.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO manual_review_queue (
+                    reason, table_id, payload_json, status, created_at, updated_at
+                ) VALUES (?, ?, ?, 'OPEN', ?, ?)
+                """,
+                ("mapping_missing", int(self.a_table["id"]), json_dumps(payload), timestamp, timestamp),
+            )
+            connection.commit()
+
+        self.client.records[("a_doc", "a_sheet")] = [
+            {
+                "record_id": "a_record_restored",
+                "updated_time": 6300,
+                "values": {
+                    self.a_field_ids[DESCRIPTION_TITLE]: "宸叉仮澶嶇殑鏄犲皠",
+                },
+            }
+        ]
+        self.client.records[("b_doc", "b_sheet")] = [
+            {
+                "record_id": "b_record_restored",
+                "updated_time": 6400,
+                "values": {
+                    self.b_field_ids["_sync_a_instance_key"]: [
+                        {"type": "text", "text": str(self.a_table["id"])}
+                    ],
+                    self.b_field_ids["_sync_a_record_key"]: [
+                        {"type": "text", "text": "a_record_restored"}
+                    ],
+                },
+            }
+        ]
+        self.repo.upsert_sync_mapping(
+            a_table_id=int(self.a_table["id"]),
+            a_record_key="a_record_restored",
+            b_record_key="b_record_restored",
+            sync_row_uuid="uuid-restored",
+            last_a_hash=None,
+            last_b_hash=None,
+            last_decision_source=None,
+        )
+
+        self.sync_service.sync_table(int(self.a_table["id"]))
+
+        self.assertEqual(self.repo.list_open_manual_reviews(), [])
 
     def test_sync_uses_active_b_table_override(self) -> None:
         override_docid = "b_doc_override"
