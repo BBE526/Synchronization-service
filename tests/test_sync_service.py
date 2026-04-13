@@ -23,6 +23,7 @@ from wecom_sync.constants import (
     PRIORITY_TITLE,
     REPLY_SCREENSHOT_TITLE,
     STATUS_TITLE,
+    STATUS_CREATED_DISABLED,
     TOPIC_TITLE,
 )
 from wecom_sync.db import Database
@@ -38,6 +39,7 @@ class FakeSyncClient:
         self.add_records_calls: list[dict[str, Any]] = []
         self.update_records_calls: list[dict[str, Any]] = []
         self.uploaded_files: list[str] = []
+        self.get_all_records_calls: list[dict[str, Any]] = []
 
     def get_all_fields(self, *, docid: str, sheet_id: str) -> list[dict[str, Any]]:
         return list(self.fields[(docid, sheet_id)])
@@ -57,6 +59,7 @@ class FakeSyncClient:
         return {"errcode": 0}
 
     def get_all_records(self, *, docid: str, sheet_id: str, view_id: str = "") -> list[dict[str, Any]]:
+        self.get_all_records_calls.append({"docid": docid, "sheet_id": sheet_id, "view_id": view_id})
         return list(self.records.get((docid, sheet_id), []))
 
     def add_records(
@@ -445,3 +448,57 @@ class SyncServiceTests(unittest.TestCase):
 
         self.assertEqual(len(self.client.records[(override_docid, override_sheet_id)]), 1)
         self.assertEqual(len(self.client.records[("b_doc", "b_sheet")]), 0)
+
+    def test_run_cycle_reads_b_table_once_for_multiple_active_tables(self) -> None:
+        second_table = self.repo.create_managed_a_table(
+            company_name="第二家公司",
+            normalized_company_name="第二家公司",
+            docid="a_doc_2",
+            sheet_id="a_sheet_2",
+            url="https://example.test/a2",
+            status=STATUS_CREATED_DISABLED,
+        )
+        second_a_fields = []
+        second_a_field_ids: dict[str, str] = {}
+        for index, spec in enumerate(A_CREATE_FIELD_SPECS, start=1):
+            field_id = f"a2_{index}"
+            second_a_field_ids[spec.title] = field_id
+            second_a_fields.append({"field_id": field_id, "title": spec.title, "field_type": spec.field_type})
+        self.client.fields[("a_doc_2", "a_sheet_2")] = second_a_fields
+        self.client.records[("a_doc_2", "a_sheet_2")] = [
+            {
+                "record_id": "a2_record_1",
+                "updated_time": 7000,
+                "values": {
+                    second_a_field_ids[DESCRIPTION_TITLE]: "第二张表的反馈",
+                    second_a_field_ids[FEEDBACK_DATE_TITLE]: "2026-04-12 09:00:00",
+                    second_a_field_ids[PRIORITY_TITLE]: "高",
+                    second_a_field_ids[TOPIC_TITLE]: "BUG",
+                    second_a_field_ids[STATUS_TITLE]: "未处理",
+                },
+            }
+        ]
+        self.management.enable_sync(int(second_table["id"]))
+        self.client.records[("a_doc", "a_sheet")] = [
+            {
+                "record_id": "a_record_cycle_1",
+                "updated_time": 7100,
+                "values": {
+                    self.a_field_ids[DESCRIPTION_TITLE]: "第一张表的反馈",
+                    self.a_field_ids[FEEDBACK_DATE_TITLE]: "2026-04-12 08:30:00",
+                    self.a_field_ids[PRIORITY_TITLE]: "高",
+                    self.a_field_ids[TOPIC_TITLE]: "BUG",
+                    self.a_field_ids[STATUS_TITLE]: "未处理",
+                },
+            }
+        ]
+
+        result = self.sync_service.run_cycle()
+
+        b_reads = [
+            call
+            for call in self.client.get_all_records_calls
+            if call["docid"] == "b_doc" and call["sheet_id"] == "b_sheet"
+        ]
+        self.assertEqual(result["synced_tables"], 2)
+        self.assertEqual(len(b_reads), 1)

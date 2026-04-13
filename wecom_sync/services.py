@@ -62,6 +62,7 @@ class BusinessRuleError(RuntimeError):
 
 ACTIVE_B_TABLE_STATE_KEY = "admin:active_b_table"
 LAST_CREATED_B_TABLE_STATE_KEY = "admin:last_created_b_table"
+DASHBOARD_STATS_CACHE_KEY = "dashboard:stats_cache_v1"
 
 
 class BTableConflictError(BusinessRuleError):
@@ -323,6 +324,213 @@ def _is_unprocessed_status(status_text: str) -> bool:
     return clean in {"", DEFAULT_STATUS_TEXT, "未处理"}
 
 
+def _count_open_feedback_records(
+    records: list[dict[str, Any]],
+    *,
+    fields_by_title: dict[str, dict[str, Any]],
+) -> int:
+    open_feedback_count = 0
+    for record in records:
+        status = _extract_text_value(
+            _extract_value_for_title(
+                record,
+                title=STATUS_TITLE,
+                fields_by_title=fields_by_title,
+            )
+        )
+        description = _extract_value_for_title(
+            record,
+            title=DESCRIPTION_TITLE,
+            fields_by_title=fields_by_title,
+        )
+        if _is_unprocessed_status(status) and not _is_blank_cell_value(description):
+            open_feedback_count += 1
+    return open_feedback_count
+
+
+def _build_open_feedback_table_item(
+    *,
+    table: dict[str, Any],
+    bindings: list[FieldBindingRow],
+    records: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    fields_by_title = {
+        binding.title: {"field_id": binding.field_id, "title": binding.title}
+        for binding in bindings
+        if binding.field_id
+    }
+    if STATUS_TITLE not in fields_by_title or DESCRIPTION_TITLE not in fields_by_title:
+        return None
+
+    open_feedback_count = _count_open_feedback_records(
+        records,
+        fields_by_title=fields_by_title,
+    )
+    if open_feedback_count <= 0:
+        return None
+
+    return {
+        "id": int(table.get("id") or 0),
+        "company_name": str(table.get("company_name") or ""),
+        "status": str(table.get("status") or ""),
+        "url": str(table.get("url") or ""),
+        "open_feedback_count": open_feedback_count,
+        "_created_at": str(table.get("created_at") or ""),
+    }
+
+
+def _build_b_dashboard_stats(
+    *,
+    b_info: dict[str, Any],
+    bindings: list[FieldBindingRow],
+    records: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if not str(b_info.get("docid") or "") or not str(b_info.get("sheet_id") or ""):
+        return {
+            "today_requirement_count": 0,
+            "today_bug_count": 0,
+            "today_other_count": 0,
+            "b_table_available": False,
+        }
+
+    bindings_by_title = {binding.title: binding for binding in bindings}
+    topic_binding = bindings_by_title.get(TOPIC_TITLE)
+    feedback_binding = bindings_by_title.get(FEEDBACK_DATE_TITLE)
+    description_binding = bindings_by_title.get(DESCRIPTION_TITLE)
+    if topic_binding is None or feedback_binding is None or description_binding is None:
+        return {
+            "today_requirement_count": 0,
+            "today_bug_count": 0,
+            "today_other_count": 0,
+            "b_table_available": False,
+        }
+
+    today = datetime.now().astimezone().date()
+    stats = {
+        "today_requirement_count": 0,
+        "today_bug_count": 0,
+        "today_other_count": 0,
+        "b_table_available": True,
+    }
+    for record in records:
+        values = _record_values(record)
+        topic = _extract_text_value(values.get(topic_binding.field_id, values.get(TOPIC_TITLE)))
+        feedback_time = _parse_datetime_value(values.get(feedback_binding.field_id, values.get(FEEDBACK_DATE_TITLE)))
+        description = values.get(description_binding.field_id, values.get(DESCRIPTION_TITLE))
+        if (
+            feedback_time is not None
+            and feedback_time.date() == today
+            and not _is_blank_cell_value(description)
+        ):
+            if topic == "\u9700\u6c42":
+                stats["today_requirement_count"] += 1
+                continue
+            if topic == "\u5176\u4ed6":
+                stats["today_other_count"] += 1
+                continue
+            if topic == "闇€姹?":
+                stats["today_requirement_count"] += 1
+            elif topic == "BUG":
+                stats["today_bug_count"] += 1
+            elif topic == "鍏朵粬":
+                stats["today_other_count"] += 1
+    return stats
+
+
+def _normalize_dashboard_open_feedback_payload(items: list[dict[str, Any]]) -> dict[str, Any]:
+    normalized = list(items)
+    normalized.sort(
+        key=lambda item: (
+            int(item.get("open_feedback_count") or 0),
+            str(item.get("_created_at") or ""),
+            int(item.get("id") or 0),
+        ),
+        reverse=True,
+    )
+    return {
+        "items": [{key: value for key, value in item.items() if key != "_created_at"} for item in normalized],
+        "table_count": len(normalized),
+        "open_feedback_count": sum(int(item.get("open_feedback_count") or 0) for item in normalized),
+    }
+
+
+def _empty_dashboard_cache_payload() -> dict[str, Any]:
+    return {
+        "open_feedback_tables": {
+            "items": [],
+            "table_count": 0,
+            "open_feedback_count": 0,
+        },
+        "b_stats": {
+            "today_requirement_count": 0,
+            "today_bug_count": 0,
+            "today_other_count": 0,
+            "b_table_available": False,
+        },
+    }
+
+
+def _load_dashboard_cache(repo: Repository) -> dict[str, Any] | None:
+    raw = repo.get_state(DASHBOARD_STATS_CACHE_KEY)
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return dict(payload)
+
+
+def _save_dashboard_cache(repo: Repository, payload: dict[str, Any]) -> dict[str, Any]:
+    updated_at = str(payload.get("cache_updated_at") or now_iso())
+    stored = dict(payload)
+    stored["cache_updated_at"] = updated_at
+    repo.set_state(DASHBOARD_STATS_CACHE_KEY, json_dumps(stored))
+    return stored
+
+
+def _merge_dashboard_cache(
+    *,
+    existing_cache: dict[str, Any] | None,
+    current_tables: list[dict[str, Any]],
+    item_updates: list[dict[str, Any] | None],
+    b_stats: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    items_by_id: dict[int, dict[str, Any]] = {}
+    if existing_cache is not None:
+        existing_items = existing_cache.get("open_feedback_tables", {})
+        if isinstance(existing_items, dict):
+            for item in existing_items.get("items", []):
+                if isinstance(item, dict):
+                    item_id = int(item.get("id") or 0)
+                    if item_id > 0:
+                        items_by_id[item_id] = dict(item)
+
+    current_ids = {int(table.get("id") or 0) for table in current_tables if int(table.get("id") or 0) > 0}
+    for item in item_updates:
+        if not isinstance(item, dict):
+            continue
+        item_id = int(item.get("id") or 0)
+        if item_id <= 0:
+            continue
+        if int(item.get("open_feedback_count") or 0) > 0:
+            items_by_id[item_id] = dict(item)
+        else:
+            items_by_id.pop(item_id, None)
+
+    for item_id in list(items_by_id):
+        if item_id not in current_ids:
+            items_by_id.pop(item_id, None)
+
+    open_feedback_tables = _normalize_dashboard_open_feedback_payload(list(items_by_id.values()))
+    payload = dict(existing_cache or {})
+    payload["open_feedback_tables"] = open_feedback_tables
+    payload["b_stats"] = b_stats if b_stats is not None else dict(payload.get("b_stats") or _empty_dashboard_cache_payload()["b_stats"])
+    return payload
+
+
 def _option_texts(spec: FieldSpec) -> set[str]:
     options = (
         spec.property.get("property_single_select", {})
@@ -431,6 +639,15 @@ class CreateBTableResult:
     url: str
 
 
+@dataclass(slots=True)
+class BSyncSnapshot:
+    docid: str
+    sheet_id: str
+    table_key: str
+    bindings: list[FieldBindingRow]
+    records_by_id: dict[str, dict[str, Any]]
+
+
 class ManagementService:
     def __init__(self, repo: Repository, client: WeComClient, config: AppConfig) -> None:
         self.repo = repo
@@ -499,6 +716,101 @@ class ManagementService:
     def get_b_table_info(self) -> dict[str, Any]:
         return _resolve_active_b_table_info(self.repo, self.config)
 
+    def _collect_open_feedback_tables(self, tables: list[dict[str, Any]]) -> dict[str, Any]:
+        items: list[dict[str, Any]] = []
+        total_count = 0
+
+        if not self.config.can_create_remote:
+            return {"items": items, "table_count": 0, "open_feedback_count": 0}
+
+        for table in tables:
+            docid = str(table.get("docid") or "")
+            sheet_id = str(table.get("sheet_id") or "")
+            if not docid or not sheet_id:
+                continue
+            try:
+                a_fields = self.client.get_all_fields(docid=docid, sheet_id=sheet_id)
+                a_records = self.client.get_all_records(docid=docid, sheet_id=sheet_id)
+            except Exception:  # noqa: BLE001
+                continue
+
+            a_fields_by_title = {_field_title(field): field for field in a_fields}
+            open_feedback_count = 0
+            for record in a_records:
+                status = _extract_text_value(
+                    _extract_value_for_title(
+                        record,
+                        title=STATUS_TITLE,
+                        fields_by_title=a_fields_by_title,
+                    )
+                )
+                description = _extract_value_for_title(
+                    record,
+                    title=DESCRIPTION_TITLE,
+                    fields_by_title=a_fields_by_title,
+                )
+                if _is_unprocessed_status(status) and not _is_blank_cell_value(description):
+                    open_feedback_count += 1
+
+            if open_feedback_count <= 0:
+                continue
+
+            total_count += open_feedback_count
+            items.append(
+                {
+                    "id": int(table.get("id") or 0),
+                    "company_name": str(table.get("company_name") or ""),
+                    "status": str(table.get("status") or ""),
+                    "url": str(table.get("url") or ""),
+                    "open_feedback_count": open_feedback_count,
+                    "_created_at": str(table.get("created_at") or ""),
+                }
+            )
+
+        items.sort(
+            key=lambda item: (
+                int(item.get("open_feedback_count") or 0),
+                str(item.get("_created_at") or ""),
+                int(item.get("id") or 0),
+            ),
+            reverse=True,
+        )
+        return {
+            "items": [
+                {key: value for key, value in item.items() if key != "_created_at"}
+                for item in items
+            ],
+            "table_count": len(items),
+            "open_feedback_count": total_count,
+        }
+
+    def get_open_feedback_tables(self) -> dict[str, Any]:
+        cached = _load_dashboard_cache(self.repo)
+        if cached is None:
+            empty = {
+                "items": [],
+                "table_count": 0,
+                "open_feedback_count": 0,
+            }
+            return {
+                **empty,
+                "cache_status": "missing",
+                "cache_updated_at": "",
+            }
+
+        open_feedback_tables = cached.get("open_feedback_tables")
+        if not isinstance(open_feedback_tables, dict):
+            open_feedback_tables = {
+                "items": [],
+                "table_count": 0,
+                "open_feedback_count": 0,
+            }
+        return {
+            **open_feedback_tables,
+            "cache_status": "ready",
+            "cache_updated_at": str(cached.get("cache_updated_at") or ""),
+        }
+
     def get_dashboard_summary(self) -> dict[str, Any]:
         tables = self.list_a_tables()
         summary = {
@@ -513,78 +825,75 @@ class ManagementService:
                 1 for table in tables if str(table.get("status")) == STATUS_CREATED_DISABLED
             ),
             "b_table_available": False,
+            "cache_status": "missing",
+            "cache_updated_at": "",
         }
 
-        if self.config.can_create_remote:
-            for table in tables:
-                docid = str(table.get("docid") or "")
-                sheet_id = str(table.get("sheet_id") or "")
-                if not docid or not sheet_id:
-                    continue
-                try:
-                    a_fields = self.client.get_all_fields(docid=docid, sheet_id=sheet_id)
-                    a_records = self.client.get_all_records(docid=docid, sheet_id=sheet_id)
-                except Exception:  # noqa: BLE001
-                    continue
-                a_fields_by_title = {_field_title(field): field for field in a_fields}
-                for record in a_records:
-                    status = _extract_text_value(
-                        _extract_value_for_title(
-                            record,
-                            title=STATUS_TITLE,
-                            fields_by_title=a_fields_by_title,
-                        )
-                    )
-                    description = _extract_value_for_title(
-                        record,
-                        title=DESCRIPTION_TITLE,
-                        fields_by_title=a_fields_by_title,
-                    )
-                    if _is_unprocessed_status(status) and not _is_blank_cell_value(description):
-                        summary["open_feedback_count"] += 1
-
         b_info = self.get_b_table_info()
-        docid = str(b_info.get("docid") or "")
-        sheet_id = str(b_info.get("sheet_id") or "")
-        if not docid or not sheet_id or not self.config.can_create_remote:
+        summary["b_table_available"] = bool(b_info.get("available"))
+        cached = _load_dashboard_cache(self.repo)
+        if cached is None:
             return summary
 
-        fields = self.client.get_all_fields(docid=docid, sheet_id=sheet_id)
-        records = self.client.get_all_records(
-            docid=docid,
-            sheet_id=sheet_id,
-            view_id=self.config.b_view_id,
-        )
-        fields_by_title = {_field_title(field): field for field in fields}
-        today = datetime.now().astimezone().date()
-
-        for record in records:
-            topic = _extract_text_value(
-                _extract_value_for_title(record, title=TOPIC_TITLE, fields_by_title=fields_by_title)
-            )
-            feedback_time = _parse_datetime_value(
-                _extract_value_for_title(record, title=FEEDBACK_DATE_TITLE, fields_by_title=fields_by_title)
-            )
-            description = _extract_value_for_title(
-                record,
-                title=DESCRIPTION_TITLE,
-                fields_by_title=fields_by_title,
-            )
-
-            if (
-                feedback_time is not None
-                and feedback_time.date() == today
-                and not _is_blank_cell_value(description)
-            ):
-                if topic == "需求":
-                    summary["today_requirement_count"] += 1
-                elif topic == "BUG":
-                    summary["today_bug_count"] += 1
-                elif topic == "其他":
-                    summary["today_other_count"] += 1
-
-        summary["b_table_available"] = True
+        open_feedback_tables = cached.get("open_feedback_tables")
+        if isinstance(open_feedback_tables, dict):
+            summary["open_feedback_count"] = int(open_feedback_tables.get("open_feedback_count") or 0)
+        b_stats = cached.get("b_stats")
+        if isinstance(b_stats, dict):
+            summary["today_requirement_count"] = int(b_stats.get("today_requirement_count") or 0)
+            summary["today_bug_count"] = int(b_stats.get("today_bug_count") or 0)
+            summary["today_other_count"] = int(b_stats.get("today_other_count") or 0)
+        summary["cache_status"] = "ready"
+        summary["cache_updated_at"] = str(cached.get("cache_updated_at") or "")
         return summary
+
+    def refresh_dashboard_stats_cache(self) -> dict[str, Any]:
+        tables = self.list_a_tables()
+        open_feedback_items: list[dict[str, Any]] = []
+        for table in tables:
+            docid = str(table.get("docid") or "")
+            sheet_id = str(table.get("sheet_id") or "")
+            if not docid or not sheet_id:
+                continue
+            try:
+                a_bindings = self.repo.get_field_bindings(table_side="A", table_key=str(table.get("id") or 0))
+                a_records = self.client.get_all_records(docid=docid, sheet_id=sheet_id)
+            except Exception:  # noqa: BLE001
+                continue
+            item = _build_open_feedback_table_item(table=table, bindings=a_bindings, records=a_records)
+            if item is not None:
+                open_feedback_items.append(item)
+
+        b_info = self.get_b_table_info()
+        b_stats = _empty_dashboard_cache_payload()["b_stats"]
+        b_docid = str(b_info.get("docid") or "")
+        b_sheet_id = str(b_info.get("sheet_id") or "")
+        if self.config.can_create_remote and b_docid and b_sheet_id:
+            try:
+                b_bindings = self.repo.get_field_bindings(table_side="B", table_key=f"B:{b_docid}:{b_sheet_id}")
+                b_records = self.client.get_all_records(
+                    docid=b_docid,
+                    sheet_id=b_sheet_id,
+                    view_id=self.config.b_view_id,
+                )
+                b_stats = _build_b_dashboard_stats(b_info=b_info, bindings=b_bindings, records=b_records)
+            except Exception:  # noqa: BLE001
+                b_stats = _empty_dashboard_cache_payload()["b_stats"]
+
+        payload = {
+            "open_feedback_tables": _normalize_dashboard_open_feedback_payload(open_feedback_items),
+            "b_stats": b_stats,
+        }
+        saved = _save_dashboard_cache(self.repo, payload)
+        return {
+            "cache_status": "ready",
+            "cache_updated_at": str(saved.get("cache_updated_at") or ""),
+            "open_feedback_tables": self.get_open_feedback_tables(),
+            "dashboard_summary": self.get_dashboard_summary(),
+        }
+
+    def refresh_dashboard_cache(self) -> dict[str, Any]:
+        return self.refresh_dashboard_stats_cache()
 
     def create_b_table(self, title: str, *, replace_existing: bool = False) -> CreateBTableResult:
         clean_title = (title or "").strip() or "总表B"
@@ -651,6 +960,16 @@ class ManagementService:
         deleted_row = self.repo.delete_a_table(table_id)
         if deleted_row is None:
             raise BusinessRuleError(f"A 表不存在: {table_id}")
+        cached = _load_dashboard_cache(self.repo)
+        if cached is not None:
+            refreshed = _merge_dashboard_cache(
+                existing_cache=cached,
+                current_tables=self.list_a_tables(),
+                item_updates=[],
+                b_stats=cached.get("b_stats") if isinstance(cached.get("b_stats"), dict) else None,
+            )
+            _save_dashboard_cache(self.repo, refreshed)
+
 
         if mode == "local_and_remote" and remote_error:
             self.repo.enqueue_manual_review(
@@ -921,12 +1240,49 @@ class SyncService:
     def run_cycle(self) -> dict[str, Any]:
         synced = 0
         skipped = 0
-        for table in self.repo.list_a_tables():
-            if str(table["status"]) != STATUS_ACTIVE:
+        current_tables = [dict(row) for row in self.repo.list_a_tables()]
+        cycle_open_feedback_items: list[dict[str, Any]] = []
+        b_snapshot_error: Exception | None = None
+        b_snapshot: BSyncSnapshot | None = None
+
+        self.repo.deduplicate_open_manual_reviews()
+        try:
+            b_snapshot = self._load_b_snapshot()
+        except Exception as exc:  # noqa: BLE001
+            b_snapshot_error = exc
+
+        for table in current_tables:
+            if str(table.get("status")) != STATUS_ACTIVE:
                 skipped += 1
                 continue
             try:
-                self.sync_table(int(table["id"]))
+                if b_snapshot_error is not None:
+                    raise b_snapshot_error
+
+                a_bindings = self.repo.get_field_bindings(table_side="A", table_key=str(table["id"]))
+                if not a_bindings:
+                    raise BusinessRuleError(f"A table {table['id']} is missing sync bindings")
+
+                a_records = self.client.get_all_records(docid=str(table["docid"]), sheet_id=str(table["sheet_id"]))
+                self._sync_table_with_context(
+                    table=table,
+                    a_bindings=a_bindings,
+                    a_records=a_records,
+                    b_snapshot=b_snapshot,
+                )
+                item = _build_open_feedback_table_item(table=table, bindings=a_bindings, records=a_records)
+                cycle_open_feedback_items.append(
+                    item
+                    if item is not None
+                    else {
+                        "id": int(table["id"]),
+                        "company_name": str(table.get("company_name") or ""),
+                        "status": str(table.get("status") or ""),
+                        "url": str(table.get("url") or ""),
+                        "open_feedback_count": 0,
+                        "_created_at": str(table.get("created_at") or ""),
+                    }
+                )
                 synced += 1
             except Exception as exc:  # noqa: BLE001
                 self.repo.enqueue_manual_review(
@@ -942,34 +1298,95 @@ class SyncService:
                     action="cycle_error",
                     details={"error": str(exc)},
                 )
+
+        self._update_dashboard_cache_from_cycle(
+            current_tables=current_tables,
+            open_feedback_items=cycle_open_feedback_items,
+            b_snapshot=b_snapshot,
+        )
         media = self.process_media_jobs()
         return {"synced_tables": synced, "skipped_tables": skipped, "media_jobs": media}
 
     def sync_table(self, table_id: int) -> None:
         table = self.repo.get_a_table_by_id(table_id)
         if table is None:
-            raise BusinessRuleError(f"A 表不存在: {table_id}")
+            raise BusinessRuleError(f"A table not found: {table_id}")
+        table_data = dict(table)
         self.repo.deduplicate_open_manual_reviews()
+        b_snapshot = self._load_b_snapshot()
+        a_bindings = self.repo.get_field_bindings(table_side="A", table_key=str(table_id))
+        if not a_bindings:
+            raise BusinessRuleError(f"A table {table_id} is missing sync bindings")
+        a_records = self.client.get_all_records(docid=str(table["docid"]), sheet_id=str(table["sheet_id"]))
+        self._sync_table_with_context(
+            table=table_data,
+            a_bindings=a_bindings,
+            a_records=a_records,
+            b_snapshot=b_snapshot,
+        )
+        item = _build_open_feedback_table_item(table=table_data, bindings=a_bindings, records=a_records)
+        self._update_dashboard_cache_from_cycle(
+            current_tables=[dict(row) for row in self.repo.list_a_tables()],
+            open_feedback_items=[
+                item
+                if item is not None
+                else {
+                    "id": int(table["id"]),
+                    "company_name": str(table_data.get("company_name") or ""),
+                    "status": str(table_data.get("status") or ""),
+                    "url": str(table_data.get("url") or ""),
+                    "open_feedback_count": 0,
+                    "_created_at": str(table_data.get("created_at") or ""),
+                }
+            ],
+            b_snapshot=b_snapshot,
+        )
+
+    def _load_b_snapshot(self) -> BSyncSnapshot | None:
         b_info = _resolve_active_b_table_info(self.repo, self.config)
         b_docid = str(b_info.get("docid") or "")
         b_sheet_id = str(b_info.get("sheet_id") or "")
         if not b_docid or not b_sheet_id:
-            raise WeComConfigurationError("缺少 B 表 docid/sheet_id，无法执行同步")
+            return None
         b_table_key = _b_table_key(b_docid, b_sheet_id)
-        a_bindings = self.repo.get_field_bindings(table_side="A", table_key=str(table_id))
         b_bindings = self.repo.get_field_bindings(table_side="B", table_key=b_table_key)
-        if not a_bindings or not b_bindings:
-            raise BusinessRuleError(f"A 表 {table_id} 尚未启用同步或字段绑定缺失")
-
-        a_records = self.client.get_all_records(docid=str(table["docid"]), sheet_id=str(table["sheet_id"]))
         b_records = self.client.get_all_records(
             docid=b_docid,
             sheet_id=b_sheet_id,
             view_id=self.config.b_view_id,
         )
-        b_records_by_id = {_record_id(record): record for record in b_records if _record_id(record)}
+        return BSyncSnapshot(
+            docid=b_docid,
+            sheet_id=b_sheet_id,
+            table_key=b_table_key,
+            bindings=b_bindings,
+            records_by_id={
+                _record_id(record): record
+                for record in b_records
+                if _record_id(record)
+            },
+        )
+
+    def _sync_table_with_context(
+        self,
+        *,
+        table: dict[str, Any],
+        a_bindings: list[FieldBindingRow],
+        a_records: list[dict[str, Any]],
+        b_snapshot: BSyncSnapshot | None,
+    ) -> None:
+        if b_snapshot is None:
+            raise WeComConfigurationError("missing B table docid/sheet_id")
+
+        if not a_bindings or not b_snapshot.bindings:
+            raise BusinessRuleError(f"A table {table['id']} is missing sync bindings")
+
+        b_docid = b_snapshot.docid
+        b_sheet_id = b_snapshot.sheet_id
+        b_bindings = b_snapshot.bindings
+        b_records_by_id = dict(b_snapshot.records_by_id)
         self._sync_a_to_b(
-            table=dict(table),
+            table=table,
             b_docid=b_docid,
             b_sheet_id=b_sheet_id,
             a_records=a_records,
@@ -978,18 +1395,44 @@ class SyncService:
             b_bindings=b_bindings,
         )
         self._sync_b_to_a(
-            table=dict(table),
+            table=table,
             a_records=a_records,
             b_records_by_id=b_records_by_id,
             a_bindings=a_bindings,
             b_bindings=b_bindings,
         )
         self._close_resolved_mapping_missing_reviews(
-            table=dict(table),
+            table=table,
             a_records=a_records,
             b_records_by_id=b_records_by_id,
             b_bindings=b_bindings,
         )
+
+    def _update_dashboard_cache_from_cycle(
+        self,
+        *,
+        current_tables: list[dict[str, Any]],
+        open_feedback_items: list[dict[str, Any]],
+        b_snapshot: BSyncSnapshot | None,
+    ) -> None:
+        cached = _load_dashboard_cache(self.repo)
+        existing_cache = cached
+        b_stats: dict[str, Any] | None = None
+        if b_snapshot is not None:
+            b_stats = _build_b_dashboard_stats(
+                b_info={"docid": b_snapshot.docid, "sheet_id": b_snapshot.sheet_id},
+                bindings=b_snapshot.bindings,
+                records=list(b_snapshot.records_by_id.values()),
+            )
+        if existing_cache is None and not open_feedback_items and b_stats is None:
+            return
+        refreshed = _merge_dashboard_cache(
+            existing_cache=existing_cache,
+            current_tables=current_tables,
+            item_updates=open_feedback_items,
+            b_stats=b_stats,
+        )
+        _save_dashboard_cache(self.repo, refreshed)
 
     def process_media_jobs(self) -> dict[str, int]:
         processed = 0
@@ -1002,7 +1445,7 @@ class SyncService:
             try:
                 if str(row["direction"]) == DIRECTION_A_TO_B:
                     if not b_docid or not b_sheet_id:
-                        raise WeComConfigurationError("缺少 B 表 docid/sheet_id，无法处理媒体补偿")
+                        raise WeComConfigurationError("??? B ??docid/sheet_id??????????????")
                     self.client.update_records(
                         docid=b_docid,
                         sheet_id=b_sheet_id,
@@ -1012,7 +1455,7 @@ class SyncService:
                 else:
                     table = self.repo.get_a_table_by_id(int(row["table_id"]))
                     if table is None:
-                        raise BusinessRuleError(f"媒体补偿目标 A 表不存在: {row['table_id']}")
+                        raise BusinessRuleError(f"????????? A ??????: {row['table_id']}")
                     self.client.update_records(
                         docid=str(table["docid"]),
                         sheet_id=str(table["sheet_id"]),

@@ -29,7 +29,7 @@ from wecom_sync.constants import (
     STATUS_PAUSED,
 )
 from wecom_sync.db import Database
-from wecom_sync.repository import Repository
+from wecom_sync.repository import FieldBindingRow, Repository
 from wecom_sync.services import BTableConflictError, ManagementService
 from wecom_sync.wecom_client import WeComApiError
 
@@ -41,6 +41,8 @@ class FakeCreateClient:
         self.records: dict[tuple[str, str], list[dict[str, object]]] = {}
         self.deleted_docs: list[str] = []
         self.delete_doc_error: str | None = None
+        self.get_all_fields_calls: list[tuple[str, str]] = []
+        self.get_all_records_calls: list[tuple[str, str, str]] = []
 
     def create_doc(self, *, title: str, doc_type: int, spaceid: str = "", fatherid: str = "") -> dict[str, str]:
         docid = f"doc_{len(self.created_docs) + 1}"
@@ -63,6 +65,7 @@ class FakeCreateClient:
         return {"properties": {"sheet_id": str(self.docs[docid]["sheet_id"])}}
 
     def get_all_fields(self, *, docid: str, sheet_id: str) -> list[dict[str, str]]:
+        self.get_all_fields_calls.append((docid, sheet_id))
         return list(self.docs[docid]["fields"])  # type: ignore[arg-type]
 
     def delete_fields(self, *, docid: str, sheet_id: str, field_ids: list[str]) -> dict[str, int]:
@@ -95,6 +98,7 @@ class FakeCreateClient:
         view_id: str = "",
         page_size: int = 200,
     ) -> list[dict[str, object]]:
+        self.get_all_records_calls.append((docid, sheet_id, view_id))
         return list(self.records.get((docid, sheet_id), []))
 
     def delete_records(self, *, docid: str, sheet_id: str, record_ids: list[str]) -> dict[str, int]:
@@ -132,6 +136,34 @@ class ManagementServiceTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.db.close()
         shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _bind_feedback_fields(self, *, table_id: int, status_field_id: str, description_field_id: str) -> None:
+        self.repo.replace_field_bindings(
+            table_side="A",
+            table_key=str(table_id),
+            bindings=[
+                FieldBindingRow(
+                    table_side="A",
+                    table_key=str(table_id),
+                    title=STATUS_TITLE,
+                    field_id=status_field_id,
+                    field_type="FIELD_TYPE_SINGLE_SELECT",
+                    sync_to_b=False,
+                    sync_to_a=False,
+                    is_media=False,
+                ),
+                FieldBindingRow(
+                    table_side="A",
+                    table_key=str(table_id),
+                    title=DESCRIPTION_TITLE,
+                    field_id=description_field_id,
+                    field_type="FIELD_TYPE_TEXT",
+                    sync_to_b=False,
+                    sync_to_a=False,
+                    is_media=False,
+                ),
+            ],
+        )
 
     def test_create_a_table_persists_and_initializes_fixed_columns(self) -> None:
         result = self.service.create_a_table("\u793a\u4f8b\u516c\u53f8")
@@ -236,6 +268,44 @@ class ManagementServiceTests(unittest.TestCase):
         self.assertEqual(updated["status"], STATUS_ACTIVE)
         self.assertTrue(bindings)
 
+    def test_dashboard_summary_without_cache_returns_empty_remote_stats(self) -> None:
+        service = ManagementService(self.repo, self.client, self.config)  # type: ignore[arg-type]
+        table = self.repo.create_managed_a_table(
+            company_name="Cacheless",
+            normalized_company_name="cacheless",
+            docid="doc_cacheless",
+            sheet_id="sheet_cacheless",
+            url="https://example.test/cacheless",
+            status=STATUS_ACTIVE,
+        )
+        self.client.docs["doc_cacheless"] = {
+            "sheet_id": "sheet_cacheless",
+            "fields": [
+                {"field_id": "status_id", "title": STATUS_TITLE, "field_type": "FIELD_TYPE_SINGLE_SELECT"},
+                {"field_id": "desc_id", "title": DESCRIPTION_TITLE, "field_type": "FIELD_TYPE_TEXT"},
+            ],
+        }
+        self.client.records[("doc_cacheless", "sheet_cacheless")] = [
+            {"record_id": "cacheless_1", "values": {"status_id": DEFAULT_STATUS_TEXT, "desc_id": "pending"}},
+        ]
+        self._bind_feedback_fields(
+            table_id=int(table["id"]),
+            status_field_id="status_id",
+            description_field_id="desc_id",
+        )
+
+        before_calls = len(self.client.get_all_records_calls)
+        summary = service.get_dashboard_summary()
+
+        self.assertEqual(summary["cache_status"], "missing")
+        self.assertEqual(summary["cache_updated_at"], "")
+        self.assertEqual(summary["open_feedback_count"], 0)
+        self.assertEqual(summary["today_bug_count"], 0)
+        self.assertEqual(summary["today_requirement_count"], 0)
+        self.assertEqual(summary["today_other_count"], 0)
+        self.assertFalse(summary["b_table_available"])
+        self.assertEqual(len(self.client.get_all_records_calls), before_calls)
+
     def test_dashboard_summary_counts_today_topics_and_open_feedback(self) -> None:
         config = AppConfig(corp_id="corp", app_secret="secret", b_docid="b_doc", b_sheet_id="b_sheet")
         service = ManagementService(self.repo, self.client, config)  # type: ignore[arg-type]
@@ -272,41 +342,199 @@ class ManagementServiceTests(unittest.TestCase):
             ],
         }
         self.client.records[("doc_alpha", "sheet_alpha")] = [
-            {"record_id": "a1", "values": {"a_status": "", "a_desc": "需要处理"}},
-            {"record_id": "a2", "values": {"a_status": DEFAULT_STATUS_TEXT, "a_desc": "仍未处理"}},
+            {"record_id": "a1", "values": {"a_status": "", "a_desc": "need handling"}},
+            {"record_id": "a2", "values": {"a_status": DEFAULT_STATUS_TEXT, "a_desc": "still pending"}},
             {"record_id": "a3", "values": {"a_status": DEFAULT_STATUS_TEXT, "a_desc": ""}},
-            {"record_id": "a4", "values": {"a_status": "已开发/待测试", "a_desc": "已进入流程"}},
+            {"record_id": "a4", "values": {"a_status": "IN_PROGRESS", "a_desc": "already started"}},
         ]
         self.client.records[("doc_beta", "sheet_beta")] = [
-            {"record_id": "b1", "values": {"b_status": "已验证/已解决", "b_desc": "已完成"}},
+            {"record_id": "b1", "values": {"b_status": DEFAULT_STATUS_TEXT, "b_desc": "waiting"}},
         ]
-        self.client.docs["b_doc"] = {
-            "sheet_id": "b_sheet",
-            "fields": [
-                {"field_id": "f_topic", "title": "\u4e3b\u9898", "field_type": "FIELD_TYPE_SINGLE_SELECT"},
-                {"field_id": "f_status", "title": "\u72b6\u6001", "field_type": "FIELD_TYPE_SINGLE_SELECT"},
-                {"field_id": "f_time", "title": "\u53cd\u9988\u65e5\u671f", "field_type": "FIELD_TYPE_DATE_TIME"},
-                {"field_id": "f_desc", "title": DESCRIPTION_TITLE, "field_type": "FIELD_TYPE_TEXT"},
+        self._bind_feedback_fields(table_id=int(alpha["id"]), status_field_id="a_status", description_field_id="a_desc")
+        self._bind_feedback_fields(table_id=int(beta["id"]), status_field_id="b_status", description_field_id="b_desc")
+        self.repo.replace_field_bindings(
+            table_side="B",
+            table_key="B:b_doc:b_sheet",
+            bindings=[
+                FieldBindingRow(
+                    table_side="B",
+                    table_key="B:b_doc:b_sheet",
+                    title=TOPIC_TITLE,
+                    field_id="f_topic",
+                    field_type="FIELD_TYPE_SINGLE_SELECT",
+                    sync_to_b=False,
+                    sync_to_a=False,
+                    is_media=False,
+                ),
+                FieldBindingRow(
+                    table_side="B",
+                    table_key="B:b_doc:b_sheet",
+                    title=FEEDBACK_DATE_TITLE,
+                    field_id="f_time",
+                    field_type="FIELD_TYPE_DATE_TIME",
+                    sync_to_b=False,
+                    sync_to_a=False,
+                    is_media=False,
+                ),
+                FieldBindingRow(
+                    table_side="B",
+                    table_key="B:b_doc:b_sheet",
+                    title=DESCRIPTION_TITLE,
+                    field_id="f_desc",
+                    field_type="FIELD_TYPE_TEXT",
+                    sync_to_b=False,
+                    sync_to_a=False,
+                    is_media=False,
+                ),
             ],
-        }
+        )
         self.client.records[("b_doc", "b_sheet")] = [
-            {"record_id": "r1", "values": {"f_topic": "BUG", "f_status": "\u5df2\u8bb0\u5f55/\u5f85\u89c4\u5212", "f_time": today, "f_desc": "有效 BUG"}},
-            {"record_id": "r2", "values": {"f_topic": "\u9700\u6c42", "f_status": "\u5df2\u5f00\u53d1/\u5f85\u6d4b\u8bd5", "f_time": today, "f_desc": "有效需求"}},
-            {"record_id": "r3", "values": {"f_topic": "\u5176\u4ed6", "f_status": "\u5df2\u9a8c\u8bc1/\u5df2\u89e3\u51b3", "f_time": today, "f_desc": "有效其他"}},
-            {"record_id": "r4", "values": {"f_topic": "BUG", "f_status": "\u5df2\u8bb0\u5f55/\u5f85\u89c4\u5212", "f_time": today, "f_desc": ""}},
+            {"record_id": "r1", "values": {"f_topic": "BUG", "f_time": today, "f_desc": "bug"}},
+            {"record_id": "r2", "values": {"f_topic": "\u9700\u6c42", "f_time": today, "f_desc": "req"}},
+            {"record_id": "r3", "values": {"f_topic": "\u5176\u4ed6", "f_time": today, "f_desc": "other"}},
+            {"record_id": "r4", "values": {"f_topic": "BUG", "f_time": today, "f_desc": ""}},
         ]
 
-        summary = service.get_dashboard_summary()
+        before_cached_reads = len(self.client.get_all_records_calls)
+        result = service.refresh_dashboard_stats_cache()
+        summary = result["dashboard_summary"]
+        grouped = result["open_feedback_tables"]
+        after_refresh_reads = len(self.client.get_all_records_calls)
+        cached_summary = service.get_dashboard_summary()
+        cached_grouped = service.get_open_feedback_tables()
 
+        self.assertEqual(result["cache_status"], "ready")
+        self.assertEqual(summary["cache_status"], "ready")
         self.assertEqual(summary["a_table_count"], 2)
         self.assertEqual(summary["active_a_table_count"], 1)
         self.assertEqual(summary["paused_a_table_count"], 1)
         self.assertEqual(summary["today_bug_count"], 1)
         self.assertEqual(summary["today_requirement_count"], 1)
         self.assertEqual(summary["today_other_count"], 1)
-        self.assertEqual(summary["open_feedback_count"], 2)
+        self.assertEqual(summary["open_feedback_count"], 3)
         self.assertTrue(summary["b_table_available"])
+        self.assertEqual(grouped["cache_status"], "ready")
+        self.assertEqual(grouped["table_count"], 2)
+        self.assertEqual(grouped["open_feedback_count"], 3)
+        self.assertEqual([item["company_name"] for item in grouped["items"]], ["Alpha", "Beta"])
+        self.assertEqual(cached_summary["cache_status"], "ready")
+        self.assertEqual(cached_grouped["cache_status"], "ready")
+        self.assertGreater(after_refresh_reads, before_cached_reads)
+        self.assertEqual(len(self.client.get_all_records_calls), after_refresh_reads)
 
+    def test_open_feedback_tables_groups_counts_by_a_table(self) -> None:
+        service = ManagementService(self.repo, self.client, self.config)  # type: ignore[arg-type]
+        alpha = self.repo.create_managed_a_table(
+            company_name="Alpha",
+            normalized_company_name="alpha",
+            docid="doc_alpha",
+            sheet_id="sheet_alpha",
+            url="https://example.test/alpha",
+            status=STATUS_ACTIVE,
+        )
+        beta = self.repo.create_managed_a_table(
+            company_name="Beta",
+            normalized_company_name="beta",
+            docid="doc_beta",
+            sheet_id="sheet_beta",
+            url="https://example.test/beta",
+            status=STATUS_PAUSED,
+        )
+        gamma = self.repo.create_managed_a_table(
+            company_name="Gamma",
+            normalized_company_name="gamma",
+            docid="doc_gamma",
+            sheet_id="sheet_gamma",
+            url="https://example.test/gamma",
+            status=STATUS_CREATED_DISABLED,
+        )
+
+        self.client.docs["doc_alpha"] = {
+            "sheet_id": "sheet_alpha",
+            "fields": [
+                {"field_id": "a_status", "title": STATUS_TITLE, "field_type": "FIELD_TYPE_SINGLE_SELECT"},
+                {"field_id": "a_desc", "title": DESCRIPTION_TITLE, "field_type": "FIELD_TYPE_TEXT"},
+            ],
+        }
+        self.client.docs["doc_beta"] = {
+            "sheet_id": "sheet_beta",
+            "fields": [
+                {"field_id": "b_status", "title": STATUS_TITLE, "field_type": "FIELD_TYPE_SINGLE_SELECT"},
+                {"field_id": "b_desc", "title": DESCRIPTION_TITLE, "field_type": "FIELD_TYPE_TEXT"},
+            ],
+        }
+        self.client.docs["doc_gamma"] = {
+            "sheet_id": "sheet_gamma",
+            "fields": [
+                {"field_id": "c_status", "title": STATUS_TITLE, "field_type": "FIELD_TYPE_SINGLE_SELECT"},
+                {"field_id": "c_desc", "title": DESCRIPTION_TITLE, "field_type": "FIELD_TYPE_TEXT"},
+            ],
+        }
+        self.client.records[("doc_alpha", "sheet_alpha")] = [
+            {"record_id": "a1", "values": {"a_status": "", "a_desc": "pending alpha 1"}},
+            {"record_id": "a2", "values": {"a_status": DEFAULT_STATUS_TEXT, "a_desc": "pending alpha 2"}},
+            {"record_id": "a3", "values": {"a_status": DEFAULT_STATUS_TEXT, "a_desc": ""}},
+        ]
+        self.client.records[("doc_beta", "sheet_beta")] = [
+            {"record_id": "b1", "values": {"b_status": DEFAULT_STATUS_TEXT, "b_desc": "pending beta"}},
+            {"record_id": "b2", "values": {"b_status": "DONE", "b_desc": "ignored"}},
+        ]
+        self.client.records[("doc_gamma", "sheet_gamma")] = [
+            {"record_id": "c1", "values": {"c_status": "DONE", "c_desc": "completed"}},
+        ]
+        self._bind_feedback_fields(table_id=int(alpha["id"]), status_field_id="a_status", description_field_id="a_desc")
+        self._bind_feedback_fields(table_id=int(beta["id"]), status_field_id="b_status", description_field_id="b_desc")
+
+        service.refresh_dashboard_stats_cache()
+        calls_after_refresh = len(self.client.get_all_records_calls)
+        grouped = service.get_open_feedback_tables()
+
+        self.assertEqual(grouped["cache_status"], "ready")
+        self.assertEqual(grouped["table_count"], 2)
+        self.assertEqual(grouped["open_feedback_count"], 3)
+        self.assertEqual([item["company_name"] for item in grouped["items"]], ["Alpha", "Beta"])
+        self.assertEqual(grouped["items"][0]["id"], int(alpha["id"]))
+        self.assertEqual(grouped["items"][0]["open_feedback_count"], 2)
+        self.assertEqual(grouped["items"][0]["url"], "https://example.test/alpha")
+        self.assertEqual(grouped["items"][1]["id"], int(beta["id"]))
+        self.assertEqual(grouped["items"][1]["open_feedback_count"], 1)
+        self.assertNotIn(int(gamma["id"]), [item["id"] for item in grouped["items"]])
+        self.assertEqual(len(self.client.get_all_records_calls), calls_after_refresh)
+
+    def test_delete_a_table_updates_dashboard_cache(self) -> None:
+        service = ManagementService(self.repo, self.client, self.config)  # type: ignore[arg-type]
+        row = self.repo.create_managed_a_table(
+            company_name="Gamma",
+            normalized_company_name="gamma",
+            docid="doc_gamma",
+            sheet_id="sheet_gamma",
+            url="https://example.test/gamma",
+            status=STATUS_ACTIVE,
+        )
+        self.client.docs["doc_gamma"] = {
+            "sheet_id": "sheet_gamma",
+            "fields": [
+                {"field_id": "g_status", "title": STATUS_TITLE, "field_type": "FIELD_TYPE_SINGLE_SELECT"},
+                {"field_id": "g_desc", "title": DESCRIPTION_TITLE, "field_type": "FIELD_TYPE_TEXT"},
+            ],
+        }
+        self.client.records[("doc_gamma", "sheet_gamma")] = [
+            {"record_id": "g1", "values": {"g_status": DEFAULT_STATUS_TEXT, "g_desc": "still open"}},
+        ]
+        self._bind_feedback_fields(table_id=int(row["id"]), status_field_id="g_status", description_field_id="g_desc")
+
+        service.refresh_dashboard_stats_cache()
+        before = service.get_open_feedback_tables()
+        result = service.delete_a_table(int(row["id"]))
+        after = service.get_open_feedback_tables()
+        summary = service.get_dashboard_summary()
+
+        self.assertTrue(result["deleted"])
+        self.assertEqual(before["table_count"], 1)
+        self.assertEqual(after["table_count"], 0)
+        self.assertEqual(after["open_feedback_count"], 0)
+        self.assertEqual(summary["open_feedback_count"], 0)
+        self.assertEqual(summary["a_table_count"], 0)
     def test_delete_a_table_removes_local_management_state(self) -> None:
         row = self.repo.create_managed_a_table(
             company_name="Gamma",

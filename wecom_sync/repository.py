@@ -596,3 +596,10 @@ class Repository:
                 (state_key,),
             ).fetchone()
         return None if row is None else str(row["state_value"])
+
+    def get_state_entry(self, state_key: str) -> sqlite3.Row | None:
+        with self.db.connect() as connection:
+            return connection.execute(
+                "SELECT state_key, state_value, updated_at FROM sync_state WHERE state_key = ?",
+                (state_key,),
+            ).fetchone()

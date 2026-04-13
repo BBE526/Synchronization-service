@@ -66,10 +66,33 @@ HTML_HEAD = """<!doctype html>
     .brand-title strong{font-size:1.08rem}.brand-title span{color:var(--muted);font-size:.85rem}
     .brand-meta{color:var(--muted);font-size:.82rem}
     .side-nav{display:grid;gap:8px;align-content:start}
+    .nav-group,.nav-subnav{display:grid;gap:8px}
+    .nav-parent{
+      display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px;align-items:center;padding:2px;border-radius:16px;
+      color:var(--muted);transition:background .2s ease,box-shadow .2s ease,color .2s ease
+    }
+    .nav-parent:hover{background:rgba(239,243,250,.78);color:var(--text)}
+    .nav-parent.active{
+      background:linear-gradient(180deg,rgba(244,247,254,.96),rgba(233,239,252,.92));color:var(--accent);
+      box-shadow:inset 0 0 0 1px rgba(96,126,219,.12)
+    }
+    .nav-subnav{padding-left:14px}
+    .nav-subnav.collapsed{display:none}
     .nav-button{
       appearance:none;border:0;width:100%;cursor:pointer;text-align:left;padding:12px 14px;border-radius:16px;
       background:transparent;color:var(--muted);display:flex;align-items:center;gap:12px;font-weight:600;
     }
+    .nav-parent .nav-button{color:inherit}
+    .nav-parent .nav-button.active,.nav-parent .nav-button:hover{background:transparent;box-shadow:none;color:inherit}
+    .nav-button.subnav{min-height:40px;padding:10px 12px;font-size:.9rem;background:rgba(246,249,253,.76)}
+    .nav-toggle{
+      min-height:40px;min-width:40px;padding:0;border-radius:12px;background:transparent;color:inherit;
+      border:0;display:grid;place-items:center;font-size:1rem
+    }
+    .nav-toggle:hover{background:rgba(255,255,255,.56);color:inherit}
+    .nav-toggle.active{color:inherit;background:rgba(255,255,255,.38)}
+    .nav-toggle-icon{display:inline-block;transition:transform .2s ease}
+    .nav-toggle.collapsed .nav-toggle-icon{transform:rotate(-90deg)}
     .nav-button:hover{background:rgba(239,243,250,.78);color:var(--text)}
     .nav-button.active{
       background:linear-gradient(180deg,rgba(244,247,254,.96),rgba(233,239,252,.92));color:var(--accent);
@@ -83,6 +106,7 @@ HTML_HEAD = """<!doctype html>
     }
     .topbar-title{font-size:1.35rem}
     .topbar-right,.button-row,.toolbar,.table-actions,.review-actions,.pagination{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+    .view-toolbar{padding:0 24px;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
     .chip,.pill,.link-chip{
       display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:0 14px;border-radius:999px;
       border:1px solid transparent;font-size:.84rem;font-weight:600
@@ -100,10 +124,15 @@ HTML_HEAD = """<!doctype html>
     .metric-card,.stat,.id-item{
       padding:18px;border-radius:22px;background:rgba(255,255,255,.82);border:1px solid var(--line);display:grid;gap:12px
     }
+    .metric-card.actionable{cursor:pointer;transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease}
+    .metric-card.actionable:hover{transform:translateY(-2px);border-color:rgba(96,126,219,.22);box-shadow:0 20px 36px rgba(87,104,140,.12)}
+    .metric-card.actionable:focus-visible{outline:none;border-color:rgba(88,124,221,.52);box-shadow:0 0 0 4px rgba(88,124,221,.12),0 20px 36px rgba(87,104,140,.12)}
     .metric-top,.distribution-row,.meta-row,.queue-top,.board-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
     .metric-label{color:var(--muted);font-size:.92rem}.metric-value,.hero-value{font-size:2.2rem;line-height:1;font-family:var(--display);letter-spacing:-.05em}
     .metric-icon{width:40px;height:40px;border-radius:14px;display:grid;place-items:center;background:rgba(239,244,253,.98);color:var(--accent);font-weight:700}
     .metric-foot,.subtle{color:var(--soft);font-size:.84rem;line-height:1.55}
+    .metric-link{display:inline-flex;align-items:center;gap:8px;color:color-mix(in oklab,var(--accent) 72%,black 28%);font-size:.84rem;font-weight:700}
+    .metric-link::after{content:"\u2192";font-size:1rem;line-height:1}
     .board-grid{padding:0 24px 24px;display:grid;grid-template-columns:minmax(320px,1.1fr) minmax(320px,.9fr);gap:18px}
     .sub-panel,.form-panel,.b-summary{padding:20px;border-radius:24px;display:grid;gap:16px;border:1px solid var(--line)}
     .distribution-list,.meta-list,.section,.field,.company-cell,.mono,.queue-shell{display:grid;gap:12px}
@@ -137,6 +166,20 @@ HTML_HEAD = """<!doctype html>
     .mono{font-family:var(--mono);font-size:.8rem;color:var(--muted);word-break:break-all}
     .queue-toolbar{padding:0 24px;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
     .queue-shell{padding:0 24px 24px}.queue-item{padding:18px 20px;border-radius:22px;border:1px solid var(--line);display:grid;gap:14px}
+    .feedback-summary{padding:0 24px;display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+    .feedback-grid{padding:0 24px 24px;display:grid;gap:14px}
+    .feedback-item{
+      padding:18px 20px;border-radius:24px;background:rgba(255,255,255,.82);border:1px solid var(--line);
+      display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:center
+    }
+    .feedback-copy{display:grid;gap:10px}
+    .feedback-heading,.feedback-actions{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+    .feedback-count{
+      min-width:84px;min-height:84px;padding:12px;border-radius:22px;background:rgba(241,245,252,.92);
+      border:1px solid rgba(116,128,160,.14);display:grid;place-items:center;text-align:center
+    }
+    .feedback-count strong{font-family:var(--display);font-size:1.6rem;line-height:1}
+    .feedback-count span{color:var(--soft);font-size:.8rem}
     .reason-badge{display:inline-flex;align-items:center;min-height:30px;padding:0 12px;border-radius:999px;background:rgba(245,238,236,.96);color:color-mix(in oklab,var(--danger) 68%,black 32%);border:1px solid rgba(194,110,92,.16);font-size:.8rem;font-weight:700}
     pre{margin:0;padding:14px 16px;border-radius:18px;background:rgba(245,248,253,.92);border:1px solid rgba(116,128,160,.10);white-space:pre-wrap;word-break:break-word;font-family:var(--mono);font-size:.8rem;color:var(--muted);line-height:1.65}
     .empty-state{padding:32px 20px;text-align:center;color:var(--muted);border:1px dashed rgba(116,128,160,.20);border-radius:22px;background:rgba(248,250,253,.72)}
@@ -153,11 +196,12 @@ HTML_HEAD = """<!doctype html>
     .action-sheet-note{padding:14px 16px;border-radius:18px;background:rgba(247,249,253,.88);border:1px solid var(--line);color:var(--muted);font-size:.85rem;line-height:1.65}
     @media (max-width:1100px){
       .app-shell{grid-template-columns:1fr}.sidebar{position:relative;height:auto;border-right:0;border-bottom:1px solid rgba(116,128,160,.10)}
-      .side-nav{grid-template-columns:repeat(4,minmax(0,1fr))}.nav-button{justify-content:center;padding:12px 10px;font-size:.88rem}.board-grid{grid-template-columns:1fr}
+      .side-nav{grid-template-columns:1fr}.nav-subnav{padding-left:0}.nav-button{justify-content:center;padding:12px 10px;font-size:.88rem}.board-grid{grid-template-columns:1fr}
     }
     @media (max-width:760px){
-      .topbar{padding:14px 14px 0}.content{padding:16px 14px 24px}.panel-head,.metric-grid,.builder-grid,.board-shell,.queue-shell{padding-left:16px;padding-right:16px}.queue-toolbar{padding:0 16px}
+      .topbar{padding:14px 14px 0}.content{padding:16px 14px 24px}.panel-head,.metric-grid,.builder-grid,.board-shell,.queue-shell,.feedback-summary,.feedback-grid{padding-left:16px;padding-right:16px}.queue-toolbar,.view-toolbar{padding:0 16px}
       .metric-grid,.builder-grid,.stats{grid-template-columns:1fr}.table-scroll{overflow:visible} table,thead,tbody,tr,th,td{display:block;width:100%} thead{display:none} tbody{display:grid;gap:12px;padding:12px}
+      .feedback-item{grid-template-columns:1fr}.feedback-actions{justify-content:space-between}
       tbody tr{border-radius:22px;overflow:hidden;border:1px solid rgba(116,128,160,.10);background:rgba(255,255,255,.82)} td{border-bottom:1px solid rgba(116,128,160,.10)} td:last-child{border-bottom:0}
       td::before{content:attr(data-label);display:block;margin-bottom:6px;color:var(--soft);font-size:.74rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
     }
@@ -180,7 +224,15 @@ HTML_BODY = """<body>
       </div>
 
       <nav class="side-nav">
-        <button class="nav-button active" data-tab="dashboard" onclick="switchTab('dashboard')">\u6570\u636e\u770b\u677f</button>
+        <div class="nav-group">
+          <div id="dashboardNavGroup" class="nav-parent active">
+            <button class="nav-button active" data-tab="dashboard" onclick="switchTab('dashboard')">\u6570\u636e\u770b\u677f</button>
+            <button id="dashboardSubnavToggle" class="nav-toggle active" type="button" aria-controls="dashboardSubnav" aria-expanded="true" aria-label="\u6536\u8d77\u672a\u5904\u7406\u53cd\u9988\u5b50\u83dc\u5355" onclick="toggleDashboardSubnav()"><span class="nav-toggle-icon">\u2303</span></button>
+          </div>
+          <div id="dashboardSubnav" class="nav-subnav">
+            <button class="nav-button subnav" data-tab="open-feedback" data-parent="dashboard" onclick="switchTab('open-feedback')">\u672a\u5904\u7406\u53cd\u9988</button>
+          </div>
+        </div>
         <button class="nav-button" data-tab="builder" onclick="switchTab('builder')">\u65b0\u5efa\u4f01\u4e1a\u8868\u683c</button>
         <button class="nav-button" data-tab="tables" onclick="switchTab('tables')">\u5ba2\u6237\u8868\u770b\u677f</button>
         <button class="nav-button" data-tab="queue" onclick="switchTab('queue')">\u4eba\u5de5\u5904\u7406\u961f\u5217</button>
@@ -205,6 +257,15 @@ HTML_BODY = """<body>
             <h2>\u6570\u636e\u770b\u677f</h2>
             <p>\u6c47\u603b A \u8868\u6570\u91cf\u3001\u5f53\u524d B \u8868\u4eca\u65e5\u65b0\u589e\u5206\u7c7b\uff0c\u4ee5\u53ca A \u8868\u672a\u5904\u7406\u603b\u91cf\u3002</p>
           </div>
+          <div class="view-toolbar">
+            <div class="toolbar">
+              <span id="dashboardCacheStatus" class="chip info">\u7f13\u5b58\u72b6\u6001\uff1a\u672a\u77e5</span>
+              <span id="dashboardCacheUpdatedAt" class="chip">\u7f13\u5b58\u66f4\u65b0\u65f6\u95f4\uff1a--</span>
+            </div>
+            <div class="button-row">
+              <button id="dashboardRefreshButton" class="secondary" onclick="refreshDashboardStats()">\u5237\u65b0\u7edf\u8ba1</button>
+            </div>
+          </div>
           <div id="dashboardMetrics" class="metric-grid"></div>
           <div class="board-grid">
             <div class="sub-panel">
@@ -224,6 +285,42 @@ HTML_BODY = """<body>
                 <div class="meta-row"><span>\u6570\u636e\u5237\u65b0</span><strong id="dashboardUpdatedAt">--:--:--</strong></div>
               </div>
             </div>
+          </div>
+        </section>
+
+        <section id="tab-open-feedback" class="tab-panel panel">
+          <div class="panel-head">
+            <p class="eyebrow">Open Feedback</p>
+            <h2>\u672a\u5904\u7406\u53cd\u9988</h2>
+            <p>\u6309 A \u8868\u67e5\u770b\u4ecd\u5f85\u8ddf\u8fdb\u7684\u53cd\u9988\uff0c\u53ef\u76f4\u63a5\u6253\u5f00\u5bf9\u5e94 A \u8868\u5904\u7406\u3002</p>
+          </div>
+          <div class="view-toolbar">
+            <div class="toolbar">
+              <span id="openFeedbackCacheStatus" class="chip info">\u7f13\u5b58\u72b6\u6001\uff1a\u672a\u77e5</span>
+              <span id="openFeedbackCacheUpdatedAt" class="chip">\u7f13\u5b58\u66f4\u65b0\u65f6\u95f4\uff1a--</span>
+            </div>
+            <div class="button-row">
+              <button id="openFeedbackRefreshButton" class="secondary" onclick="refreshDashboardStats()">\u5237\u65b0\u7edf\u8ba1</button>
+            </div>
+          </div>
+          <div class="feedback-summary">
+            <article class="stat">
+              <div class="metric-top">
+                <div><div class="metric-label">\u6709\u672a\u5904\u7406\u53cd\u9988\u7684 A \u8868</div><div id="openFeedbackTableCount" class="metric-value">0</div></div>
+                <div class="metric-icon">\u8868</div>
+              </div>
+              <div class="metric-foot">\u4ec5\u5c55\u793a\u4ecd\u6709\u672a\u5904\u7406\u8bb0\u5f55\u7684 A \u8868</div>
+            </article>
+            <article class="stat">
+              <div class="metric-top">
+                <div><div class="metric-label">\u672a\u5904\u7406\u53cd\u9988\u603b\u6570</div><div id="openFeedbackTotalCount" class="metric-value">0</div></div>
+                <div class="metric-icon">\u5904</div>
+              </div>
+              <div class="metric-foot">\u7edf\u8ba1\u89c4\u5219\u4e0e\u9996\u9875\u201c\u672a\u5904\u7406\u53cd\u9988\u201d\u6307\u6807\u4fdd\u6301\u4e00\u81f4</div>
+            </article>
+          </div>
+          <div id="openFeedbackBoard" class="feedback-grid">
+            <div class="empty-state">\u70b9\u51fb\u9996\u9875\u7684\u201c\u672a\u5904\u7406\u53cd\u9988\u201d\u6307\u6807\u5361\u540e\uff0c\u8fd9\u91cc\u4f1a\u663e\u793a\u6309 A \u8868\u5206\u7ec4\u7684\u660e\u7ec6\u3002</div>
           </div>
         </section>
 
@@ -305,7 +402,7 @@ HTML_BODY = """<body>
   <div id="toastWrap" class="toast-wrap"></div>
 """
 HTML_SCRIPT = """<script>
-  const appState = { activeTab: "dashboard", aTables: [], dashboard: null, bInfo: null, reviewPage: 1, reviewLimit: 100, reviewTotal: 0, reviewItems: [], expandedTableId: null, createABusy: false, createBBusy: false, deleteTarget: null };
+  const appState = { activeTab: "dashboard", dashboardSubnavExpanded: true, statsRefreshBusy: false, aTables: [], dashboard: null, bInfo: null, openFeedbackTables: [], openFeedbackTableCount: 0, openFeedbackTotalCount: 0, openFeedbackCacheStatus: "", openFeedbackCacheUpdatedAt: "", openFeedbackLoaded: false, reviewPage: 1, reviewLimit: 100, reviewTotal: 0, reviewItems: [], expandedTableId: null, createABusy: false, createBBusy: false, deleteTarget: null };
 
   async function request(url, options = {}) {
     const response = await fetch(url, { headers: { "Content-Type": "application/json" }, ...options });
@@ -333,10 +430,103 @@ HTML_SCRIPT = """<script>
     window.setTimeout(() => toast.remove(), 3200);
   }
 
+  function activateNav(tab) {
+    const parentTab = tab === "open-feedback" ? "dashboard" : tab;
+    const dashboardNavGroup = document.getElementById("dashboardNavGroup");
+    if (dashboardNavGroup) dashboardNavGroup.classList.toggle("active", parentTab === "dashboard");
+    document.querySelectorAll(".nav-button").forEach((button) => {
+      const isParent = !button.dataset.parent && button.dataset.tab === parentTab;
+      const isChild = button.dataset.parent === parentTab && button.dataset.tab === tab;
+      button.classList.toggle("active", isParent || isChild);
+    });
+  }
+
+  function setDashboardSubnavExpanded(expanded) {
+    appState.dashboardSubnavExpanded = Boolean(expanded);
+    const subnav = document.getElementById("dashboardSubnav");
+    const toggle = document.getElementById("dashboardSubnavToggle");
+    if (!subnav || !toggle) return;
+    subnav.classList.toggle("collapsed", !appState.dashboardSubnavExpanded);
+    toggle.classList.toggle("collapsed", !appState.dashboardSubnavExpanded);
+    toggle.classList.toggle("active", appState.dashboardSubnavExpanded);
+    toggle.setAttribute("aria-expanded", String(appState.dashboardSubnavExpanded));
+    toggle.setAttribute("aria-label", appState.dashboardSubnavExpanded ? "\\u6536\\u8d77\\u672a\\u5904\\u7406\\u53cd\\u9988\\u5b50\\u83dc\\u5355" : "\\u5c55\\u5f00\\u672a\\u5904\\u7406\\u53cd\\u9988\\u5b50\\u83dc\\u5355");
+  }
+
+  function toggleDashboardSubnav() {
+    const nextExpanded = !appState.dashboardSubnavExpanded;
+    if (!nextExpanded && appState.activeTab === "open-feedback") {
+      switchTab("dashboard");
+    }
+    setDashboardSubnavExpanded(nextExpanded);
+  }
+
   function switchTab(tab) {
+    if (tab === "open-feedback") setDashboardSubnavExpanded(true);
     appState.activeTab = tab;
-    document.querySelectorAll(".nav-button").forEach((button) => button.classList.toggle("active", button.dataset.tab === tab));
+    activateNav(tab);
     document.querySelectorAll(".tab-panel").forEach((panel) => panel.classList.toggle("active", panel.id === `tab-${tab}`));
+    if (tab === "open-feedback") {
+      loadOpenFeedbackBoard().catch((error) => {
+        appState.openFeedbackTables = [];
+        appState.openFeedbackTableCount = 0;
+        appState.openFeedbackTotalCount = 0;
+        appState.openFeedbackLoaded = true;
+        renderOpenFeedbackBoard("\\u672a\\u5904\\u7406\\u53cd\\u9988\\u770b\\u677f\\u52a0\\u8f7d\\u5931\\u8d25\\uff0c\\u8bf7\\u7a0d\\u540e\\u91cd\\u8bd5\\u3002");
+        showToast("\\u52a0\\u8f7d\\u5931\\u8d25", error.message, "error");
+      });
+    }
+  }
+
+  function handleMetricCardKeydown(event, tab) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    switchTab(tab);
+  }
+
+  function formatCacheUpdatedAt(value) {
+    const text = String(value || "").trim();
+    if (!text) return "--";
+    const parsed = new Date(text);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toLocaleString("zh-CN", { hour12: false });
+    }
+    return text;
+  }
+
+  function cacheMeta(status) {
+    const key = String(status || "").trim().toUpperCase();
+    const mapping = {
+      FRESH: { label: "\\u6700\\u65b0", tone: "success" },
+      READY: { label: "\\u5df2\\u5c31\\u7eea", tone: "success" },
+      REFRESHING: { label: "\\u5237\\u65b0\\u4e2d", tone: "info" },
+      STALE: { label: "\\u5df2\\u8fc7\\u671f", tone: "warning" },
+      EMPTY: { label: "\\u672a\\u5efa\\u7acb", tone: "warning" },
+      MISS: { label: "\\u672a\\u547d\\u4e2d", tone: "warning" },
+      MISSING: { label: "\\u672a\\u5efa\\u7acb", tone: "warning" },
+    };
+    return mapping[key] || { label: key || "\\u672a\\u77e5", tone: "info" };
+  }
+
+  function renderCacheIndicators(prefix, status, updatedAt) {
+    const statusNode = document.getElementById(`${prefix}CacheStatus`);
+    const updatedAtNode = document.getElementById(`${prefix}CacheUpdatedAt`);
+    if (!statusNode || !updatedAtNode) return;
+    const meta = cacheMeta(status);
+    statusNode.className = `chip ${meta.tone}`;
+    statusNode.textContent = `\\u7f13\\u5b58\\u72b6\\u6001\uff1a${meta.label}`;
+    updatedAtNode.className = "chip";
+    updatedAtNode.textContent = `\\u7f13\\u5b58\\u66f4\\u65b0\u65f6\u95f4\uff1a${formatCacheUpdatedAt(updatedAt)}`;
+  }
+
+  function setStatsRefreshBusy(busy) {
+    appState.statsRefreshBusy = busy;
+    ["dashboardRefreshButton", "openFeedbackRefreshButton"].forEach((id) => {
+      const button = document.getElementById(id);
+      if (!button) return;
+      button.disabled = busy;
+      button.textContent = busy ? "\\u5237\\u65b0\\u4e2d..." : "\\u5237\\u65b0\\u7edf\\u8ba1";
+    });
   }
 
   function statusMeta(status) {
@@ -385,15 +575,19 @@ HTML_SCRIPT = """<script>
   }
 
   function renderDashboard() {
-    const data = appState.dashboard || { a_table_count: 0, today_requirement_count: 0, today_bug_count: 0, today_other_count: 0, open_feedback_count: 0, active_a_table_count: 0, paused_a_table_count: 0, pending_a_table_count: 0, b_table_available: false };
+    const data = appState.dashboard || { a_table_count: 0, today_requirement_count: 0, today_bug_count: 0, today_other_count: 0, open_feedback_count: 0, active_a_table_count: 0, paused_a_table_count: 0, pending_a_table_count: 0, b_table_available: false, cache_status: "", cache_updated_at: "" };
     const cards = [
       { label: "\\u4f01\\u4e1a A \\u8868\\u603b\\u6570", value: data.a_table_count, foot: "\\u5f53\\u524d\\u7eb3\\u7ba1\\u7684 A \\u8868", icon: "A" },
       { label: "\\u4eca\\u65e5\\u65b0\\u589e\\u9700\\u6c42", value: data.today_requirement_count, foot: "\\u6309\\u5f53\\u524d B \\u8868\\u4eca\\u65e5\\u4e14\\u63cf\\u8ff0\\u975e\\u7a7a\\u7edf\\u8ba1", icon: "\\u9700" },
       { label: "\\u4eca\\u65e5\\u65b0\\u589e BUG", value: data.today_bug_count, foot: "\\u6309\\u5f53\\u524d B \\u8868\\u4eca\\u65e5\\u4e14\\u63cf\\u8ff0\\u975e\\u7a7a\\u7edf\\u8ba1", icon: "B" },
       { label: "\\u4eca\\u65e5\\u65b0\\u589e\\u5176\\u4ed6", value: data.today_other_count, foot: "\\u6309\\u5f53\\u524d B \\u8868\\u4eca\\u65e5\\u4e14\\u63cf\\u8ff0\\u975e\\u7a7a\\u7edf\\u8ba1", icon: "\\u5176" },
-      { label: "\\u672a\\u5904\\u7406\\u53cd\\u9988", value: data.open_feedback_count, foot: "A \\u8868\\u72b6\\u6001\\u4e3a\\u7a7a/\\u672a\\u5904\\u7406\\u4e14\\u63cf\\u8ff0\\u975e\\u7a7a", icon: "\\u5904" },
+      { label: "\\u672a\\u5904\\u7406\\u53cd\\u9988", value: data.open_feedback_count, foot: "A \\u8868\\u72b6\\u6001\\u4e3a\\u7a7a/\\u672a\\u5904\\u7406\\u4e14\\u63cf\\u8ff0\\u975e\\u7a7a", icon: "\\u5904", tab: "open-feedback", actionLabel: "\\u67e5\\u770b\\u6309 A \\u8868\\u5206\\u5e03" },
     ];
-    document.getElementById("dashboardMetrics").innerHTML = cards.map((item) => `<article class="metric-card"><div class="metric-top"><div><div class="metric-label">${item.label}</div><div class="metric-value">${item.value}</div></div><div class="metric-icon">${item.icon}</div></div><div class="metric-foot"><span>${item.foot}</span></div></article>`).join("");
+    document.getElementById("dashboardMetrics").innerHTML = cards.map((item) => {
+      const attrs = item.tab ? ` role="button" tabindex="0" onclick="switchTab('${item.tab}')" onkeydown="handleMetricCardKeydown(event, '${item.tab}')"` : "";
+      const action = item.actionLabel ? `<span class="metric-link">${item.actionLabel}</span>` : "";
+      return `<article class="metric-card${item.tab ? " actionable" : ""}"${attrs}><div class="metric-top"><div><div class="metric-label">${item.label}</div><div class="metric-value">${item.value}</div></div><div class="metric-icon">${item.icon}</div></div><div class="metric-foot"><span>${item.foot}</span>${action}</div></article>`;
+    }).join("");
     const total = Number(data.a_table_count || 0);
     document.getElementById("distActive").textContent = String(data.active_a_table_count || 0);
     document.getElementById("distPaused").textContent = String(data.paused_a_table_count || 0);
@@ -404,6 +598,7 @@ HTML_SCRIPT = """<script>
     document.getElementById("dashboardOpenFeedback").textContent = String(data.open_feedback_count || 0);
     document.getElementById("dashboardBStatus").textContent = data.b_table_available ? "\\u5df2\\u914d\\u7f6e" : "\\u672a\\u914d\\u7f6e";
     document.getElementById("dashboardUpdatedAt").textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
+    renderCacheIndicators("dashboard", data.cache_status, data.cache_updated_at);
   }
 
   function renderBTableSummary() {
@@ -438,6 +633,25 @@ HTML_SCRIPT = """<script>
     rows.innerHTML = html.join("");
   }
 
+  function renderOpenFeedbackBoard(emptyMessage = "\\u5f53\\u524d\\u6240\\u6709 A \\u8868\\u90fd\\u6ca1\\u6709\\u672a\\u5904\\u7406\\u53cd\\u9988\\u3002") {
+    const wrap = document.getElementById("openFeedbackBoard");
+    document.getElementById("openFeedbackTableCount").textContent = String(appState.openFeedbackTableCount || 0);
+    document.getElementById("openFeedbackTotalCount").textContent = String(appState.openFeedbackTotalCount || 0);
+    renderCacheIndicators("openFeedback", appState.openFeedbackCacheStatus, appState.openFeedbackCacheUpdatedAt);
+    if (!appState.openFeedbackLoaded) {
+      wrap.innerHTML = `<div class="empty-state">\\u6b63\\u5728\\u52a0\\u8f7d\u672a\u5904\u7406\u53cd\u9988\u770b\u677f\u2026</div>`;
+      return;
+    }
+    if (!appState.openFeedbackTables.length) {
+      wrap.innerHTML = `<div class="empty-state">${escapeHtml(emptyMessage)}</div>`;
+      return;
+    }
+    wrap.innerHTML = appState.openFeedbackTables.map((item) => {
+      const status = statusMeta(item.status);
+      return `<article class="feedback-item"><div class="feedback-copy"><div class="feedback-heading"><div class="section" style="gap:8px"><strong>${escapeHtml(item.company_name)}</strong><span class="subtle">A \\u8868 #${escapeHtml(item.id)}</span></div><span class="pill ${status.tone}">${escapeHtml(status.label)}</span></div><p>${escapeHtml(status.note)}</p></div><div class="feedback-actions"><div class="feedback-count"><strong>${escapeHtml(item.open_feedback_count)}</strong><span>\\u672a\\u5904\\u7406</span></div><a class="link-chip" href="${escapeHtml(item.url)}" target="_blank" rel="noreferrer">\\u6253\\u5f00 A \\u8868</a></div></article>`;
+    }).join("");
+  }
+
   function renderManualQueue() {
     const wrap = document.getElementById("manualQueue");
     const total = Number(appState.reviewTotal || 0);
@@ -456,8 +670,22 @@ HTML_SCRIPT = """<script>
 
   async function loadDashboard() { appState.dashboard = await request("/admin/dashboard"); renderDashboard(); }
   async function loadTableBoard() { const [tables, bInfo] = await Promise.all([request("/admin/a-tables"), request("/admin/b-table/info")]); appState.aTables = tables.items || []; appState.bInfo = bInfo || {}; renderBTableSummary(); renderATableRows(); }
+  async function loadOpenFeedbackBoard() { appState.openFeedbackLoaded = false; renderOpenFeedbackBoard(); const response = await request("/admin/open-feedback-tables"); appState.openFeedbackTables = response.items || []; appState.openFeedbackTableCount = Number(response.table_count || 0); appState.openFeedbackTotalCount = Number(response.open_feedback_count || 0); appState.openFeedbackCacheStatus = String(response.cache_status || ""); appState.openFeedbackCacheUpdatedAt = String(response.cache_updated_at || ""); appState.openFeedbackLoaded = true; renderOpenFeedbackBoard(); }
   async function loadReviewQueue() { const response = await request(`/admin/manual-reviews?page=${appState.reviewPage}&limit=${appState.reviewLimit}`); appState.reviewItems = response.items || []; appState.reviewTotal = Number(response.total || 0); renderManualQueue(); }
   async function refreshAll() { try { await Promise.all([loadDashboard(), loadTableBoard(), loadReviewQueue()]); } catch (error) { showToast("\\u8f7d\\u5165\\u5931\\u8d25", error.message, "error"); } }
+  async function refreshDashboardStats() {
+    if (appState.statsRefreshBusy) return;
+    setStatsRefreshBusy(true);
+    try {
+      await request("/admin/dashboard/refresh", { method: "POST", body: "{}" });
+      await Promise.all([loadDashboard(), loadOpenFeedbackBoard()]);
+      showToast("\\u5237\\u65b0\\u5b8c\\u6210", "\\u7edf\\u8ba1\\u7f13\\u5b58\\u5df2\\u91cd\\u65b0\\u52a0\\u8f7d", "success");
+    } catch (error) {
+      showToast("\\u5237\\u65b0\\u5931\\u8d25", error.message, "error");
+    } finally {
+      setStatsRefreshBusy(false);
+    }
+  }
 
   async function createATable() {
     const input = document.getElementById("companyName");
@@ -539,7 +767,7 @@ HTML_SCRIPT = """<script>
       } else {
         showToast("\\u5220\\u9664\\u6210\\u529f", `${companyName} 已从本地管理列表移除`, "info");
       }
-      await Promise.all([loadDashboard(), loadTableBoard(), loadReviewQueue()]);
+      await Promise.all([loadDashboard(), loadTableBoard(), loadOpenFeedbackBoard(), loadReviewQueue()]);
     } catch (error) {
       showToast("\\u5220\\u9664\\u5931\\u8d25", error.message, "error");
     }
@@ -550,7 +778,7 @@ HTML_SCRIPT = """<script>
       const result = await request("/admin/sync/run-once", { method: "POST", body: "{}" });
       const media = result.media_jobs || {};
       showToast("\\u624b\\u52a8\\u540c\\u6b65\\u5b8c\\u6210", `同步 ${result.synced_tables ?? 0} 个 A 表，媒体成功 ${media.processed ?? 0} / 失败 ${media.failed ?? 0}`, "success");
-      await Promise.all([loadDashboard(), loadTableBoard(), loadReviewQueue()]);
+      await Promise.all([loadDashboard(), loadTableBoard(), loadOpenFeedbackBoard(), loadReviewQueue()]);
     } catch (error) { showToast("\\u624b\\u52a8\\u540c\\u6b65\\u5931\\u8d25", error.message, "error"); }
   }
 
@@ -606,6 +834,9 @@ HTML_SCRIPT = """<script>
   }
 
   document.getElementById("reviewLimit").value = String(appState.reviewLimit);
+  setDashboardSubnavExpanded(appState.dashboardSubnavExpanded);
+  activateNav(appState.activeTab);
+  renderOpenFeedbackBoard();
   loadHealthStatus();
   refreshAll();
 </script>
@@ -647,6 +878,9 @@ def create_server(
             if path == "/admin/dashboard":
                 self._send_json(management_service.get_dashboard_summary())
                 return
+            if path == "/admin/open-feedback-tables":
+                self._send_json(management_service.get_open_feedback_tables())
+                return
             if path == "/admin/b-table/info":
                 self._send_json(management_service.get_b_table_info())
                 return
@@ -683,6 +917,19 @@ def create_server(
                     return
                 if path == "/admin/sync/run-once":
                     self._send_json(sync_service.run_cycle())
+                    return
+                if path == "/admin/dashboard/refresh":
+                    refresh_method = getattr(management_service, "refresh_dashboard_cache", None)
+                    if not callable(refresh_method):
+                        refresh_method = getattr(management_service, "refresh_dashboard_stats_cache", None)
+                    if not callable(refresh_method):
+                        refresh_method = getattr(management_service, "refresh_dashboard", None)
+                    if callable(refresh_method):
+                        result = refresh_method()
+                        if isinstance(result, dict):
+                            self._send_json(dict(result))
+                            return
+                    self._send_json({"ok": True})
                     return
                 if path == "/admin/manual-reviews/bulk-delete":
                     raw_ids = body.get("ids")

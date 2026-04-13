@@ -11,6 +11,9 @@ from wecom_sync.webapp import create_server
 
 
 class _FakeManagementService:
+    def __init__(self) -> None:
+        self.dashboard_refresh_calls = 0
+
     def create_a_table(self, company_name: str) -> CreateATableResult:
         return CreateATableResult(
             id=1,
@@ -68,6 +71,32 @@ class _FakeManagementService:
             "paused_a_table_count": 0,
             "pending_a_table_count": 0,
             "b_table_available": True,
+            "cache_status": "ready",
+            "cache_updated_at": "2026-04-13T09:30:00+08:00",
+        }
+
+    def get_open_feedback_tables(self) -> dict[str, object]:
+        return {
+            "items": [
+                {
+                    "id": 1,
+                    "company_name": "Alpha",
+                    "status": "ACTIVE",
+                    "url": "https://example.test/a",
+                    "open_feedback_count": 3,
+                },
+                {
+                    "id": 2,
+                    "company_name": "Beta",
+                    "status": "PAUSED",
+                    "url": "https://example.test/beta",
+                    "open_feedback_count": 2,
+                },
+            ],
+            "table_count": 2,
+            "open_feedback_count": 5,
+            "cache_status": "ready",
+            "cache_updated_at": "2026-04-13T09:30:00+08:00",
         }
 
     def get_b_table_info(self) -> dict[str, object]:
@@ -79,6 +108,14 @@ class _FakeManagementService:
             "configured": True,
             "available": True,
             "source": "config",
+        }
+
+    def refresh_dashboard_cache(self) -> dict[str, object]:
+        self.dashboard_refresh_calls += 1
+        return {
+            "ok": True,
+            "cache_status": "ready",
+            "cache_updated_at": "2026-04-13T09:31:00+08:00",
         }
 
 
@@ -145,10 +182,11 @@ class _FakeRepo:
 
 class WebAppTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.management_service = _FakeManagementService()
         self.server = create_server(
             host="127.0.0.1",
             port=0,
-            management_service=_FakeManagementService(),  # type: ignore[arg-type]
+            management_service=self.management_service,  # type: ignore[arg-type]
             sync_service=_FakeSyncService(),  # type: ignore[arg-type]
             repo=_FakeRepo(),  # type: ignore[arg-type]
         )
@@ -209,8 +247,28 @@ class WebAppTests(unittest.TestCase):
 
         self.assertEqual(dashboard["a_table_count"], 1)
         self.assertEqual(dashboard["today_bug_count"], 3)
+        self.assertEqual(dashboard["cache_status"], "ready")
+        self.assertEqual(dashboard["cache_updated_at"], "2026-04-13T09:30:00+08:00")
         self.assertEqual(b_info["docid"], "doc_b")
         self.assertTrue(b_info["available"])
+
+    def test_open_feedback_tables_endpoint(self) -> None:
+        payload = self._get_json("/admin/open-feedback-tables")
+
+        self.assertEqual(payload["table_count"], 2)
+        self.assertEqual(payload["open_feedback_count"], 5)
+        self.assertEqual(payload["items"][0]["company_name"], "Alpha")
+        self.assertEqual(payload["items"][0]["open_feedback_count"], 3)
+        self.assertEqual(payload["items"][0]["url"], "https://example.test/a")
+        self.assertEqual(payload["cache_status"], "ready")
+        self.assertEqual(payload["cache_updated_at"], "2026-04-13T09:30:00+08:00")
+
+    def test_dashboard_refresh_endpoint_calls_management_service(self) -> None:
+        payload = self._post_json("/admin/dashboard/refresh", {})
+
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["cache_status"], "ready")
+        self.assertEqual(self.management_service.dashboard_refresh_calls, 1)
 
     def test_manual_review_page_and_ignore_endpoint(self) -> None:
         page = self._get_json("/admin/manual-reviews?page=1&limit=100")
@@ -225,8 +283,25 @@ class WebAppTests(unittest.TestCase):
 
         self.assertIn('id="aCreateStatus"', html)
         self.assertIn('id="bCreateStatus"', html)
+        self.assertIn('data-tab="open-feedback"', html)
+        self.assertIn('id="tab-open-feedback"', html)
+        self.assertIn('id="dashboardSubnav"', html)
+        self.assertIn('id="dashboardSubnavToggle"', html)
+        self.assertIn('id="dashboardRefreshButton"', html)
+        self.assertIn('id="openFeedbackRefreshButton"', html)
+        self.assertIn('id="dashboardCacheStatus"', html)
+        self.assertIn('id="dashboardCacheUpdatedAt"', html)
+        self.assertIn('id="openFeedbackCacheStatus"', html)
+        self.assertIn('id="openFeedbackCacheUpdatedAt"', html)
         self.assertIn("confirmDeleteATable('local_only')", html)
         self.assertIn("confirmDeleteATable('local_and_remote')", html)
+        self.assertIn("switchTab('open-feedback')", html)
+        self.assertIn("toggleDashboardSubnav()", html)
+        self.assertIn("refreshDashboardStats()", html)
+        self.assertIn("/admin/dashboard/refresh", html)
+        self.assertIn("\\u5237\\u65b0\\u7edf\\u8ba1", html)
+        self.assertIn("\\u7f13\\u5b58\\u72b6\\u6001", html)
+        self.assertIn("v2.1", html)
         self.assertNotIn(">01<", html)
         self.assertNotIn("统一查看 B 表、A 表、未处理事项与手动操作。", html)
 
